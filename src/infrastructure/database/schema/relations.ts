@@ -19,6 +19,7 @@ import {
   clinicalAttachmentAccessLogs,
   clinicalAttachments,
   clinicalEncounters,
+  encounterSpecialtyData,
   emergencyContacts,
   encounterProducts,
   encounterServices,
@@ -31,6 +32,7 @@ import {
   invoiceItems,
   invoices,
   medicalRecords,
+  medicalSpecialties,
   operatingRoomAssignments,
   operatingRoomEvents,
   operatingRooms,
@@ -48,6 +50,7 @@ import {
   roles,
   services,
   staffMembers,
+  staffSpecialties,
   stockMovements,
   suppliers,
   userPermissions,
@@ -100,11 +103,22 @@ export const staffMembersRelations = relations(staffMembers, ({ many, one }) => 
   user: one(users, { fields: [staffMembers.userId], references: [users.id] }),
   appointments: many(appointments),
   encounters: many(clinicalEncounters),
+  specialties: many(staffSpecialties),
   careEpisodes: many(careEpisodes),
   invoices: many(invoices),
   bedAssignments: many(bedAssignments),
   operatingRoomAssignments: many(operatingRoomAssignments),
   consentInstances: many(consentInstances),
+}))
+
+export const medicalSpecialtiesRelations = relations(medicalSpecialties, ({ many }) => ({
+  staff: many(staffSpecialties),
+  encounters: many(encounterSpecialtyData),
+}))
+
+export const staffSpecialtiesRelations = relations(staffSpecialties, ({ one }) => ({
+  staffMember: one(staffMembers, { fields: [staffSpecialties.staffMemberId], references: [staffMembers.id] }),
+  specialty: one(medicalSpecialties, { fields: [staffSpecialties.specialtyId], references: [medicalSpecialties.id] }),
 }))
 
 export const patientsRelations = relations(patients, ({ many }) => ({
@@ -249,10 +263,16 @@ export const clinicalEncountersRelations = relations(clinicalEncounters, ({ many
   invoice: one(invoices, { fields: [clinicalEncounters.invoiceId], references: [invoices.id] }),
   vitals: one(encounterVitals),
   medicalRecord: one(medicalRecords),
+  specialtyData: one(encounterSpecialtyData),
   products: many(encounterProducts),
   services: many(encounterServices),
   attachments: many(clinicalAttachments),
   stockMovements: many(stockMovements),
+}))
+
+export const encounterSpecialtyDataRelations = relations(encounterSpecialtyData, ({ one }) => ({
+  encounter: one(clinicalEncounters, { fields: [encounterSpecialtyData.clinicalEncounterId], references: [clinicalEncounters.id] }),
+  specialty: one(medicalSpecialties, { fields: [encounterSpecialtyData.specialtyId], references: [medicalSpecialties.id] }),
 }))
 
 export const encounterVitalsRelations = relations(encounterVitals, ({ one }) => ({

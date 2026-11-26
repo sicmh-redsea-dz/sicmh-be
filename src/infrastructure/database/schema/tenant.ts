@@ -18,6 +18,7 @@ import {
 } from 'drizzle-orm/mysql-core'
 import { baseColumns, uuid } from './base'
 import type { ClinicalProfileData } from '../../../domain/entities/ClinicalProfile'
+import type { MedicalSpecialtyDefinition } from '../../../domain/catalogs/medical-specialties'
 
 export const aggregateLocks = mysqlTable('aggregate_locks', {
   ...baseColumns(),
@@ -175,6 +176,36 @@ export const staffMembers = mysqlTable(
     uniqueIndex('staff_members_user_unique').on(table.userId),
     index('staff_members_name_idx').on(table.firstName, table.lastName),
     index('staff_members_active_idx').on(table.isActive, table.deletedAt),
+  ],
+)
+
+export const medicalSpecialties = mysqlTable(
+  'medical_specialties',
+  {
+    ...baseColumns(),
+    code: varchar('code', { length: 100 }).notNull(),
+    name: varchar('name', { length: 150 }).notNull(),
+    sections: json('sections').$type<MedicalSpecialtyDefinition['sections']>().notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+  },
+  (table) => [
+    uniqueIndex('medical_specialties_code_unique').on(table.code),
+    index('medical_specialties_active_idx').on(table.isActive, table.deletedAt),
+  ],
+)
+
+export const staffSpecialties = mysqlTable(
+  'staff_specialties',
+  {
+    ...baseColumns(),
+    staffMemberId: uuid('staff_member_id').notNull(),
+    specialtyId: uuid('specialty_id').notNull(),
+  },
+  (table) => [
+    foreignKey({ name: 'staff_specialties_staff_fk', columns: [table.staffMemberId], foreignColumns: [staffMembers.id] }).onDelete('restrict').onUpdate('cascade'),
+    foreignKey({ name: 'staff_specialties_specialty_fk', columns: [table.specialtyId], foreignColumns: [medicalSpecialties.id] }).onDelete('restrict').onUpdate('cascade'),
+    uniqueIndex('staff_specialties_staff_specialty_unique').on(table.staffMemberId, table.specialtyId),
+    index('staff_specialties_specialty_idx').on(table.specialtyId, table.deletedAt),
   ],
 )
 
@@ -598,6 +629,23 @@ export const clinicalEncounters = mysqlTable(
     index('clinical_encounters_patient_idx').on(table.patientId, table.occurredAt, table.deletedAt),
     index('clinical_encounters_type_idx').on(table.type, table.occurredAt, table.deletedAt),
     index('clinical_encounters_invoice_idx').on(table.invoiceId, table.deletedAt),
+  ],
+)
+
+export const encounterSpecialtyData = mysqlTable(
+  'encounter_specialty_data',
+  {
+    ...baseColumns(),
+    clinicalEncounterId: uuid('clinical_encounter_id').notNull(),
+    specialtyId: uuid('specialty_id').notNull(),
+    definitionSnapshot: json('definition_snapshot').$type<MedicalSpecialtyDefinition>().notNull(),
+    values: json('values').$type<Record<string, unknown>>().notNull(),
+  },
+  (table) => [
+    foreignKey({ name: 'encounter_specialty_encounter_fk', columns: [table.clinicalEncounterId], foreignColumns: [clinicalEncounters.id] }).onDelete('restrict').onUpdate('cascade'),
+    foreignKey({ name: 'encounter_specialty_specialty_fk', columns: [table.specialtyId], foreignColumns: [medicalSpecialties.id] }).onDelete('restrict').onUpdate('cascade'),
+    uniqueIndex('encounter_specialty_data_encounter_unique').on(table.clinicalEncounterId),
+    index('encounter_specialty_data_specialty_idx').on(table.specialtyId, table.deletedAt),
   ],
 )
 

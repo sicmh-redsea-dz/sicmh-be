@@ -117,11 +117,11 @@ test('target tenant schema and database workflows', {
 
     })
 
-    await t.test('all 56 runtime models can select against the target', async () => {
+    await t.test('all 59 runtime models can select against the target', async () => {
       const tables = Object.values(schema).filter((value) => {
         try { getTableConfig(value as any); return true } catch { return false }
       })
-      assert.equal(tables.length, 56)
+      assert.equal(tables.length, 59)
       for (const table of tables) await targetDb.select().from(table as any).limit(1)
     })
 
@@ -136,6 +136,36 @@ test('target tenant schema and database workflows', {
       for (const code of ['main', 'outpatient', 'emergency', 'operating_room', 'hospitalization']) {
         await targetDb.insert(schema.inventoryLocations).values({ code, name: code }).onDuplicateKeyUpdate({ set: { deletedAt: null } })
       }
+      await t.test('specialty constraints preserve one historical snapshot per encounter', async () => {
+        const definition = { code: 'cardiologia', name: 'Cardiología', sections: [{
+          code: 'sintomas', name: 'Síntomas', fields: [{ code: 'disnea', label: 'Disnea' }],
+        }] }
+        const [specialty] = await targetDb.insert(schema.medicalSpecialties).values({
+          code: definition.code, name: definition.name, sections: definition.sections,
+        }).$returningId()
+        await targetDb.insert(schema.staffSpecialties).values({ staffMemberId: staff.id, specialtyId: specialty.id })
+        await assert.rejects(targetDb.insert(schema.staffSpecialties).values({ staffMemberId: staff.id, specialtyId: specialty.id }))
+        await assert.rejects(targetDb.insert(schema.staffSpecialties).values({ staffMemberId: randomUUID(), specialtyId: specialty.id }))
+
+        const [outpatient] = await targetDb.insert(schema.clinicalEncounters).values({
+          patientId: patient.id, staffMemberId: staff.id, type: 'outpatient', occurredAt: new Date(),
+        }).$returningId()
+        const values = { disnea: 'Al realizar esfuerzo' }
+        await targetDb.insert(schema.encounterSpecialtyData).values({
+          clinicalEncounterId: outpatient.id, specialtyId: specialty.id, definitionSnapshot: definition, values,
+        })
+        await assert.rejects(targetDb.insert(schema.encounterSpecialtyData).values({
+          clinicalEncounterId: outpatient.id, specialtyId: specialty.id, definitionSnapshot: definition, values,
+        }))
+        await targetDb.update(schema.medicalSpecialties).set({ name: 'Cardiología actualizada', sections: [] })
+          .where(eq(schema.medicalSpecialties.id, specialty.id))
+        await targetDb.delete(schema.staffSpecialties).where(eq(schema.staffSpecialties.specialtyId, specialty.id))
+        const [saved] = await targetDb.select().from(schema.encounterSpecialtyData)
+          .where(eq(schema.encounterSpecialtyData.clinicalEncounterId, outpatient.id))
+        assert.deepEqual(saved.definitionSnapshot, definition)
+        assert.deepEqual(saved.values, values)
+        await assert.rejects(targetDb.delete(schema.medicalSpecialties).where(eq(schema.medicalSpecialties.id, specialty.id)))
+      })
       await t.test('clinical profile versions preserve snapshots, reject stale saves and roll back atomically', async () => {
         const service = new ClinicalProfileService()
         assert.equal((await service.get(patient.id)).version, 0)
