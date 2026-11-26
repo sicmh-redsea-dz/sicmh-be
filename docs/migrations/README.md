@@ -15,3 +15,9 @@ Validation uses an isolated MySQL container and generated databases, with no app
 Migration `0005_inventory_product_details` adds nullable product-level purchase price and expiration date. Existing records remain unknown (NULL); unit/selling prices remain separate. These fields are descriptive product metadata, not batch-level expiry enforcement. Supplier and batch workflows are deferred.
 
 It also inserts missing standard inventory locations and reactivates matching deleted locations, preserving existing IDs, names and stock. Apply through `npm run db:migrate:tenant` against the intended tenant before deploying the updated application. The existing migration-history guard remains required.
+
+## Medical specialties and location name (0006–0007)
+
+Migration `0006_medical_specialties` adds the specialty catalog, staff assignments and encounter snapshot tables. Migration `0007_fix_hospitalization_name` corrects the exact `Hospitalizaci?n` value created by `0005`, without changing customized names.
+
+After applying the migrations to a tenant, run `npm run db:seed:specialties` for that tenant. It inserts missing initial specialties without overwriting existing definitions, names or active/deleted status. The same load is included in `npm run db:seed`. Re-running it does not propagate later catalog edits; those require an explicit update strategy.

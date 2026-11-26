@@ -50,6 +50,13 @@
       "when": 1795620992182,
       "tag": "0006_medical_specialties",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "5",
+      "when": 1795653301470,
+      "tag": "0007_fix_hospitalization_name",
+      "breakpoints": true
     }
   ]
 }

@@ -25,6 +25,8 @@ import { ClinicalProfileService } from '../application/services/clinical-profile
 import { emptyClinicalProfile } from '../domain/entities/ClinicalProfile'
 import { DrizzleExpedienteRepository } from '../infrastructure/repositories/drizzle-expediente.repository'
 import { assertTenantMigrationHistory } from '../infrastructure/database/migration-history'
+import { seedMedicalSpecialties } from '../scripts/seed-medical-specialties'
+import { initialMedicalSpecialties } from '../domain/catalogs/medical-specialties'
 
 test('legacy location aliases resolve to stable codes without changing UUIDs', () => {
   assert.equal(normalizeLocationReference('2'), 'emergency')
@@ -125,6 +127,25 @@ test('target tenant schema and database workflows', {
       for (const table of tables) await targetDb.select().from(table as any).limit(1)
     })
 
+    await t.test('hospitalization name repair preserves customized location names', async () => {
+      const connection = await targetPool.getConnection()
+      try {
+        await connection.beginTransaction()
+        const repair = readFileSync('drizzle/tenant/0007_fix_hospitalization_name.sql', 'utf8')
+        await connection.execute('UPDATE inventory_locations SET name = ? WHERE code = ?', ['Hospitalizaci?n', 'hospitalization'])
+        await connection.query(repair)
+        const [repaired] = await connection.execute<mysql.RowDataPacket[]>('SELECT name FROM inventory_locations WHERE code = ?', ['hospitalization'])
+        assert.equal(repaired[0].name, 'Hospitalización')
+        await connection.execute('UPDATE inventory_locations SET name = ? WHERE code = ?', ['Nombre personalizado', 'hospitalization'])
+        await connection.query(repair)
+        const [customized] = await connection.execute<mysql.RowDataPacket[]>('SELECT name FROM inventory_locations WHERE code = ?', ['hospitalization'])
+        assert.equal(customized[0].name, 'Nombre personalizado')
+      } finally {
+        await connection.rollback()
+        connection.release()
+      }
+    })
+
     await TenantContext.run(targetPool, targetDb, async () => {
       const [role] = await targetDb.insert(schema.roles).values({ key: 'admin', name: 'Admin' }).$returningId()
       const [user] = await targetDb.insert(schema.users).values({ roleId: role.id, name: 'Test actor', email: 'actor@example.test' }).$returningId()
@@ -165,6 +186,22 @@ test('target tenant schema and database workflows', {
         assert.deepEqual(saved.definitionSnapshot, definition)
         assert.deepEqual(saved.values, values)
         await assert.rejects(targetDb.delete(schema.medicalSpecialties).where(eq(schema.medicalSpecialties.id, specialty.id)))
+      })
+      await t.test('specialty seed is repeatable and preserves existing tenant definitions and status', async () => {
+        await targetDb.update(schema.medicalSpecialties).set({ isActive: false })
+          .where(eq(schema.medicalSpecialties.code, 'cardiologia'))
+        const [customized] = await targetDb.select().from(schema.medicalSpecialties)
+          .where(eq(schema.medicalSpecialties.code, 'cardiologia'))
+        await seedMedicalSpecialties(targetDb)
+        const first = await targetDb.select().from(schema.medicalSpecialties).orderBy(schema.medicalSpecialties.code)
+        await seedMedicalSpecialties(targetDb)
+        const second = await targetDb.select().from(schema.medicalSpecialties).orderBy(schema.medicalSpecialties.code)
+        assert.equal(first.length, initialMedicalSpecialties.length)
+        assert.deepEqual(second, first)
+        assert.deepEqual(second.find(value => value.code === 'cardiologia'), customized)
+        const general = second.find(value => value.code === 'medicina_general')!
+        const expected = initialMedicalSpecialties.find(value => value.code === 'medicina_general')!
+        assert.deepEqual(general.sections, expected.sections)
       })
       await t.test('clinical profile versions preserve snapshots, reject stale saves and roll back atomically', async () => {
         const service = new ClinicalProfileService()

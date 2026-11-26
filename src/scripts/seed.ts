@@ -4,6 +4,7 @@ import { ALL_PERMISSIONS, ROLE_PERMISSIONS, RoleKey } from '../api/permissions/p
 import { config } from '../config/env'
 import { createGlobalDatabase, createTenantDatabase } from '../infrastructure/database/drizzle'
 import { companies } from '../infrastructure/database/schema/global'
+import { seedMedicalSpecialties } from './seed-medical-specialties'
 import {
   appointmentSources,
   appointmentStatuses,
@@ -166,6 +167,8 @@ export const seedDatabases = async () => {
       .insert(services)
       .values({ name: 'Consulta', description: 'Consulta médica', price: '0.00' })
       .onDuplicateKeyUpdate({ set: { description: 'Consulta médica', deletedAt: null } })
+
+    await seedMedicalSpecialties(tenantDb)
 
     console.log(`Seeded global company ${companyCode} and tenant ${tenantSchema}`)
   } finally {
