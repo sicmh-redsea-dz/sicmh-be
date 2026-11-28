@@ -23,6 +23,8 @@ import { MysqlInvoiceRepository } from '../repositories/mysql-invoice.repository
 import { MysqlBillingRepository } from '../repositories/mysql-billing.repository'
 import { MysqlInvRepository } from '../repositories/mysql-inv.repository'
 import { DrizzleExpedienteRepository } from '../repositories/drizzle-expediente.repository'
+import { DrizzleEncounterSpecialtyRepository } from '../repositories/drizzle-encounter-specialty.repository'
+import { EncounterSpecialtyService } from '../../application/services/encounter-specialty.service'
 import { DrizzleBedsRepository } from '../repositories/drizzle-beds.repository'
 import { DrizzleOrRoomsRepository } from '../repositories/drizzle-or-rooms.repository'
 import { DrizzleBillingLedgerRepository } from '../repositories/drizzle-billing-ledger.repository'
@@ -123,7 +125,8 @@ export class ServiceContainer {
                 this.getInvoiceService(),
                 this.getBillingService(),
                 this.getVisitsRepository(),
-                this.getExpedienteRepository()
+                this.getExpedienteRepository(),
+                new EncounterSpecialtyService(new DrizzleEncounterSpecialtyRepository())
             )
         return this.visitsService;
     }

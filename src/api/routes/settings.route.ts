@@ -4,7 +4,7 @@ import { AttachmentsController } from '../controllers/attachments.controller'
 import { ClinicalDocumentsController } from '../controllers/clinical-documents.controller'
 import { requireAnyPermission, requirePermissions } from '../middlewares/permission.middleware'
 import { singleFileUpload } from '../middlewares/upload.middleware'
-import { validateChangeUserPassword } from '../validators/settings.validator'
+import { validateChangeUserPassword, validateSettingsUserId } from '../validators/settings.validator'
 
 const router = Router()
 const settingsController = new SettingsController()
@@ -56,6 +56,26 @@ router.post(
   '/users',
   requireAnyPermission(['settings.staff.update', 'settings.permissions.manage']),
   settingsController.inviteUser.bind(settingsController)
+)
+
+router.get(
+  '/specialties',
+  requireAnyPermission(['settings.staff.read', 'settings.staff.update', 'settings.permissions.manage', 'visits.outpatient.read', 'visits.outpatient.update']),
+  settingsController.listSpecialties.bind(settingsController)
+)
+
+router.get(
+  '/users/:id/specialties',
+  requireAnyPermission(['settings.staff.read', 'settings.staff.update', 'settings.permissions.manage']),
+  validateSettingsUserId,
+  settingsController.getUserSpecialties.bind(settingsController)
+)
+
+router.put(
+  '/users/:id/specialties',
+  requireAnyPermission(['settings.staff.update', 'settings.permissions.manage']),
+  validateSettingsUserId,
+  settingsController.replaceUserSpecialties.bind(settingsController)
 )
 
 router.patch(

@@ -14,6 +14,7 @@ import { ExpedienteRepository } from '../ports/expediente.repository'
 import { TenantContext } from '../../infrastructure/database/TenantContext'
 import { ClinicalProfileReview, validateClinicalProfileReview } from '../../domain/entities/ClinicalProfile'
 import { ClinicalProfileService } from './clinical-profile.service'
+import { EncounterSpecialtyService } from './encounter-specialty.service'
 
 interface CreateVisitPayload {
     clinicalProfileReview?: ClinicalProfileReview
@@ -40,6 +41,7 @@ interface CreateVisitPayload {
     stockItems?:            { id: string; qty: number; subinventoryId?: string }[]
     origin:                 string
     expediente?:            ExpedienteInput | null
+    specialty?:             unknown
 }
 
 interface EditVisitPayload {
@@ -79,6 +81,7 @@ export class VisitsService {
     private billingService: BillingService
     private visitsRepo: VisitsRepository
     private expedienteRepo: ExpedienteRepository
+    private encounterSpecialtyService: EncounterSpecialtyService
 
     constructor ( 
         staffService: StaffService, 
@@ -87,7 +90,8 @@ export class VisitsService {
         invoiceService: InvoiceService,
         billingService: BillingService,
         visitsRepo: VisitsRepository,
-        expedienteRepo: ExpedienteRepository
+        expedienteRepo: ExpedienteRepository,
+        encounterSpecialtyService: EncounterSpecialtyService
     ) {
         this.staffService = staffService
         this.patientService = patientService
@@ -96,6 +100,7 @@ export class VisitsService {
         this.billingService = billingService
         this.visitsRepo = visitsRepo
         this.expedienteRepo = expedienteRepo
+        this.encounterSpecialtyService = encounterSpecialtyService
     }
 
     findAllVisits = async (args: DelimitersArgs):Promise<any> => {
@@ -189,7 +194,8 @@ export class VisitsService {
                 visit: {
                     ...HistoryMapper.toHistoryFormResponse( medicalHistory ),
                     expediente: expedientePayload,
-                    clinicalProfileSnapshot: await new ClinicalProfileService().snapshot(id)
+                    clinicalProfileSnapshot: await new ClinicalProfileService().snapshot(id),
+                    specialty: this.encounterSpecialtyService.view(await this.encounterSpecialtyService.find(id))
                 },
                 stock
             }
@@ -214,6 +220,9 @@ export class VisitsService {
         this.computeStockDelta([], stockItems ?? [], location)
         const expediente = normalizeExpediente(createVisitPayload.expediente)
         const originKey = this.assertOrigin(origin)
+        if (createVisitPayload.specialty != null && originKey !== 'visits') {
+            throw this.buildValidationError(['Las especialidades solo se registran en consulta externa.'])
+        }
 
         const fieldsForVisit = HistoryMapper.toDbForm({ ...createVisitPayload, date })
         const translatedFields = this.removeUndefined(fieldsForVisit)
@@ -251,6 +260,9 @@ export class VisitsService {
                 translatedFields['FacturaID'] = createdInvoice.id
 
                 const visitId = await this.visitsRepo.create( translatedFields )
+                if (createVisitPayload.specialty != null) {
+                    await this.encounterSpecialtyService.save(visitId, doctor, createVisitPayload.specialty)
+                }
                 if (profileReview) await new ClinicalProfileService().review(patient, visitId, profileReview, actorId ?? '')
 
                 if ( stockItems && stockItems.length > 0 ) {
@@ -456,6 +468,15 @@ export class VisitsService {
             throw this.errorHandler('not_found_error', `No visit found with Id: ${id}, to update`);
         }
 
+        const changingIdentity = (body.doctor !== undefined && body.doctor !== existingVisit.PersonalID)
+            || (body.patient !== undefined && body.patient !== existingVisit.PacienteID)
+        if (changingIdentity && await this.encounterSpecialtyService.find(id)) {
+            throw this.buildValidationError(['No se puede cambiar el médico o paciente de una atención con especialidad registrada.'])
+        }
+        if (body.specialty !== undefined && existingVisit.TipoVisita !== 'Consulta') {
+            throw this.buildValidationError(['Las especialidades solo se registran en consulta externa.'])
+        }
+
         const reviewedProfile = await new ClinicalProfileService().snapshot(id)
         if (reviewedProfile) {
             if (body.patient && body.patient !== existingVisit.PacienteID) throw this.buildValidationError(['No se puede cambiar el paciente de una atencion con ficha revisada.'])
@@ -485,6 +506,10 @@ export class VisitsService {
             const affectedRows = await this.visitsRepo.update(id, translatedFields)
             if (affectedRows === 0) {
                 throw this.errorHandler('not_found_error', `No visit found with Id: ${id}, to update`);
+            }
+
+            if (body.specialty !== undefined) {
+                await this.encounterSpecialtyService.save(id, body.doctor ?? existingVisit.PersonalID, body.specialty)
             }
 
             if ( expediente ) {

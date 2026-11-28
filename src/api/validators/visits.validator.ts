@@ -53,3 +53,7 @@ export const validateEditPatient: (ValidationChain | RequestHandler)[] = [
 export const validateDeletePatient: (ValidationChain | RequestHandler)[] = [
     param('id').isUUID().withMessage('Id must be a valid UUID'), handleValidationErrors,
 ]
+
+export const validateVisitStaffId: (ValidationChain | RequestHandler)[] = [
+    param('staffId').isUUID().withMessage('staffId must be a valid UUID'), handleValidationErrors,
+]

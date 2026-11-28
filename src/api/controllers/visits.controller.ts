@@ -2,11 +2,14 @@ import { Request } from 'express';
 import { VisitsService } from '../../application/services/visits.service';
 import { asyncHandler } from '../decorators/asyncHandler';
 import { ServiceContainer } from '../../infrastructure/container/service.container';
+import { MedicalSpecialtiesService } from '../../application/services/medical-specialties.service'
+import { DrizzleMedicalSpecialtiesRepository } from '../../infrastructure/repositories/drizzle-medical-specialties.repository'
 
 
 
 export class VisitsController {
     private readonly visitsService: VisitsService
+    private readonly specialties = new MedicalSpecialtiesService(new DrizzleMedicalSpecialtiesRepository())
 
     constructor() {
         this.visitsService = ServiceContainer.getVisitsService()
@@ -44,6 +47,11 @@ export class VisitsController {
     async deleteVisit(req:Request) {
         const { id } = req.params
         return this.visitsService.deleteVisit(id)
+    }
+
+    @asyncHandler()
+    async getDoctorSpecialties(req: Request): Promise<any> {
+        return this.specialties.availableForStaff(String(req.params.staffId))
     }
 
     @asyncHandler()

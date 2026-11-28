@@ -1,4 +1,5 @@
 import { ExpedientePayload } from '../entities/Expediente'
+import { EncounterSpecialtyView } from '../entities/EncounterSpecialty'
 import { PatientResponse } from './PatientResponse'
 import { StaffResponse } from './StaffResponse'
 import { StockResponse } from './StockResponse'
@@ -60,4 +61,5 @@ export interface HistoryResponse {
     docName: string
     usedInventory : { stockId: string, stockQty: number}[]
     expediente?: ExpedientePayload | null
+    specialty?: EncounterSpecialtyView | null
 }

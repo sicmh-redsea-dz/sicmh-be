@@ -4,8 +4,27 @@ import { SettingsService } from '../../application/services/settings.service'
 import { asyncHandler } from '../decorators/asyncHandler'
 import { TokenPayload } from '../../utils/jwtUtils'
 import { InvoiceNumberSequencesService } from '../../application/services/invoice-number-sequences.service'
+import { MedicalSpecialtiesService } from '../../application/services/medical-specialties.service'
+import { DrizzleMedicalSpecialtiesRepository } from '../../infrastructure/repositories/drizzle-medical-specialties.repository'
 
 export class SettingsController {
+  private readonly specialties = new MedicalSpecialtiesService(new DrizzleMedicalSpecialtiesRepository())
+
+  @asyncHandler()
+  async listSpecialties(): Promise<any> {
+    return this.specialties.list()
+  }
+
+  @asyncHandler()
+  async getUserSpecialties(req: Request): Promise<any> {
+    return this.specialties.forUser(String(req.params.id))
+  }
+
+  @asyncHandler()
+  async replaceUserSpecialties(req: Request): Promise<any> {
+    return this.specialties.replaceForUser(String(req.params.id), req.body)
+  }
+
   @asyncHandler()
   async listInvoiceNumberSequences(): Promise<any> {
     return new InvoiceNumberSequencesService().list()

@@ -13,3 +13,8 @@ export const validateChangeUserPassword: (ValidationChain | RequestHandler)[] = 
         .withMessage('La contraseña debe tener al menos 6 caracteres.'),
     handleValidationErrors
 ]
+
+export const validateSettingsUserId: (ValidationChain | RequestHandler)[] = [
+    param('id').isUUID().withMessage('Id must be a valid UUID'),
+    handleValidationErrors,
+]
