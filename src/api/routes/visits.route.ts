@@ -1,5 +1,5 @@
 import { Request, Router } from 'express';
-import { validateCreatePatient, validateEditPatient, validateDeletePatient } from '../validators/visits.validator'
+import { validateCreatePatient, validateEditPatient, validateDeletePatient, validateVisitStaffId } from '../validators/visits.validator'
 import { VisitsController } from '../controllers/visits.controller';
 import { ClinicalDocumentsController } from '../controllers/clinical-documents.controller';
 import { requireAnyPermission, requirePermissions, requirePermissionsIf, requireVisitOriginPermission, requireInventoryLocationPermissions } from '../middlewares/permission.middleware'
@@ -78,6 +78,12 @@ router.post(
     singleFileUpload('file'),
     clinicalDocumentsController.uploadPhysical
 )
+router.get(
+    '/doctors/:staffId/specialties',
+    requireAnyPermission(['visits.outpatient.read', 'visits.outpatient.update']),
+    validateVisitStaffId,
+    visitsController.getDoctorSpecialties.bind(visitsController)
+)
 router.post(
     '/create',
     requireVisitOriginPermission('update', 'body'),
@@ -88,6 +94,7 @@ router.post(
 router.patch(
     '/edit/:id',
     requireVisitOriginPermission('update', 'id'),
+    requirePermissionsIf(req => req.body?.specialty !== undefined, 'visits.outpatient.update'),
     requirePermissionsIf(consultaWithInventory, 'visits.inventory.manage'),
     validateEditPatient,
     visitsController.editVisit.bind( visitsController )

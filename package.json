@@ -16,6 +16,7 @@
     "db:migrate:tenant": "ts-node src/scripts/migrate-tenant.ts",
     "db:migrate": "npm run db:migrate:global && npm run db:migrate:tenant",
     "db:seed": "ts-node src/scripts/seed.ts",
+    "db:seed:specialties": "ts-node src/scripts/seed-medical-specialties.ts",
     "db:setup": "npm run db:provision && npm run db:migrate && npm run db:seed"
   },
   "keywords": [],

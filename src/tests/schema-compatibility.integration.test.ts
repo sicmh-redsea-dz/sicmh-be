@@ -25,6 +25,12 @@ import { ClinicalProfileService } from '../application/services/clinical-profile
 import { emptyClinicalProfile } from '../domain/entities/ClinicalProfile'
 import { DrizzleExpedienteRepository } from '../infrastructure/repositories/drizzle-expediente.repository'
 import { assertTenantMigrationHistory } from '../infrastructure/database/migration-history'
+import { seedMedicalSpecialties } from '../scripts/seed-medical-specialties'
+import { initialMedicalSpecialties } from '../domain/catalogs/medical-specialties'
+import { MedicalSpecialtiesService } from '../application/services/medical-specialties.service'
+import { DrizzleMedicalSpecialtiesRepository } from '../infrastructure/repositories/drizzle-medical-specialties.repository'
+import { DrizzleEncounterSpecialtyRepository } from '../infrastructure/repositories/drizzle-encounter-specialty.repository'
+import { EncounterSpecialtyService } from '../application/services/encounter-specialty.service'
 
 test('legacy location aliases resolve to stable codes without changing UUIDs', () => {
   assert.equal(normalizeLocationReference('2'), 'emergency')
@@ -117,12 +123,31 @@ test('target tenant schema and database workflows', {
 
     })
 
-    await t.test('all 56 runtime models can select against the target', async () => {
+    await t.test('all 59 runtime models can select against the target', async () => {
       const tables = Object.values(schema).filter((value) => {
         try { getTableConfig(value as any); return true } catch { return false }
       })
-      assert.equal(tables.length, 56)
+      assert.equal(tables.length, 59)
       for (const table of tables) await targetDb.select().from(table as any).limit(1)
+    })
+
+    await t.test('hospitalization name repair preserves customized location names', async () => {
+      const connection = await targetPool.getConnection()
+      try {
+        await connection.beginTransaction()
+        const repair = readFileSync('drizzle/tenant/0007_fix_hospitalization_name.sql', 'utf8')
+        await connection.execute('UPDATE inventory_locations SET name = ? WHERE code = ?', ['Hospitalizaci?n', 'hospitalization'])
+        await connection.query(repair)
+        const [repaired] = await connection.execute<mysql.RowDataPacket[]>('SELECT name FROM inventory_locations WHERE code = ?', ['hospitalization'])
+        assert.equal(repaired[0].name, 'Hospitalización')
+        await connection.execute('UPDATE inventory_locations SET name = ? WHERE code = ?', ['Nombre personalizado', 'hospitalization'])
+        await connection.query(repair)
+        const [customized] = await connection.execute<mysql.RowDataPacket[]>('SELECT name FROM inventory_locations WHERE code = ?', ['hospitalization'])
+        assert.equal(customized[0].name, 'Nombre personalizado')
+      } finally {
+        await connection.rollback()
+        connection.release()
+      }
     })
 
     await TenantContext.run(targetPool, targetDb, async () => {
@@ -136,6 +161,110 @@ test('target tenant schema and database workflows', {
       for (const code of ['main', 'outpatient', 'emergency', 'operating_room', 'hospitalization']) {
         await targetDb.insert(schema.inventoryLocations).values({ code, name: code }).onDuplicateKeyUpdate({ set: { deletedAt: null } })
       }
+      await t.test('specialty constraints preserve one historical snapshot per encounter', async () => {
+        const definition = { code: 'cardiologia', name: 'Cardiología', sections: [{
+          code: 'sintomas', name: 'Síntomas', fields: [{ code: 'disnea', label: 'Disnea' }],
+        }] }
+        const [specialty] = await targetDb.insert(schema.medicalSpecialties).values({
+          code: definition.code, name: definition.name, sections: definition.sections,
+        }).$returningId()
+        await targetDb.insert(schema.staffSpecialties).values({ staffMemberId: staff.id, specialtyId: specialty.id })
+        await assert.rejects(targetDb.insert(schema.staffSpecialties).values({ staffMemberId: staff.id, specialtyId: specialty.id }))
+        await assert.rejects(targetDb.insert(schema.staffSpecialties).values({ staffMemberId: randomUUID(), specialtyId: specialty.id }))
+
+        const [outpatient] = await targetDb.insert(schema.clinicalEncounters).values({
+          patientId: patient.id, staffMemberId: staff.id, type: 'outpatient', occurredAt: new Date(),
+        }).$returningId()
+        const values = { disnea: 'Al realizar esfuerzo' }
+        await targetDb.insert(schema.encounterSpecialtyData).values({
+          clinicalEncounterId: outpatient.id, specialtyId: specialty.id, definitionSnapshot: definition, values,
+        })
+        await assert.rejects(targetDb.insert(schema.encounterSpecialtyData).values({
+          clinicalEncounterId: outpatient.id, specialtyId: specialty.id, definitionSnapshot: definition, values,
+        }))
+        await targetDb.update(schema.medicalSpecialties).set({ name: 'Cardiología actualizada', sections: [] })
+          .where(eq(schema.medicalSpecialties.id, specialty.id))
+        await targetDb.delete(schema.staffSpecialties).where(eq(schema.staffSpecialties.specialtyId, specialty.id))
+        const [saved] = await targetDb.select().from(schema.encounterSpecialtyData)
+          .where(eq(schema.encounterSpecialtyData.clinicalEncounterId, outpatient.id))
+        assert.deepEqual(saved.definitionSnapshot, definition)
+        assert.deepEqual(saved.values, values)
+        await assert.rejects(targetDb.delete(schema.medicalSpecialties).where(eq(schema.medicalSpecialties.id, specialty.id)))
+      })
+      await t.test('specialty seed is repeatable and preserves existing tenant definitions and status', async () => {
+        await targetDb.update(schema.medicalSpecialties).set({ isActive: false })
+          .where(eq(schema.medicalSpecialties.code, 'cardiologia'))
+        const [customized] = await targetDb.select().from(schema.medicalSpecialties)
+          .where(eq(schema.medicalSpecialties.code, 'cardiologia'))
+        await seedMedicalSpecialties(targetDb)
+        const first = await targetDb.select().from(schema.medicalSpecialties).orderBy(schema.medicalSpecialties.code)
+        await seedMedicalSpecialties(targetDb)
+        const second = await targetDb.select().from(schema.medicalSpecialties).orderBy(schema.medicalSpecialties.code)
+        assert.equal(first.length, initialMedicalSpecialties.length)
+        assert.deepEqual(second, first)
+        assert.deepEqual(second.find(value => value.code === 'cardiologia'), customized)
+        const general = second.find(value => value.code === 'medicina_general')!
+        const expected = initialMedicalSpecialties.find(value => value.code === 'medicina_general')!
+        assert.deepEqual(general.sections, expected.sections)
+      })
+      await t.test('specialties are assigned, removed and restored atomically for doctors', async () => {
+        const service = new MedicalSpecialtiesService(new DrizzleMedicalSpecialtiesRepository())
+        const [doctorRole] = await targetDb.insert(schema.roles).values({ key: 'doctor', name: 'Doctor' }).$returningId()
+        const [doctor] = await targetDb.insert(schema.users).values({ roleId: doctorRole.id, name: 'Doctor', email: 'doctor-specialties@example.test' }).$returningId()
+        const [doctorStaff] = await targetDb.insert(schema.staffMembers).values({ firstName: 'Test', lastName: 'Doctor', userId: doctor.id }).$returningId()
+        const [missingStaff] = await targetDb.insert(schema.users).values({ roleId: doctorRole.id, name: 'No staff', email: 'missing-staff@example.test' }).$returningId()
+
+        assert.deepEqual((await service.forUser(doctor.id)).specialties, [])
+        assert.deepEqual(await service.availableForStaff(doctorStaff.id), { staffId: doctorStaff.id, specialties: [] })
+        const [unlinkedStaff] = await targetDb.insert(schema.staffMembers).values({ firstName: 'Unlinked', lastName: 'Doctor' }).$returningId()
+        assert.deepEqual(await service.availableForStaff(unlinkedStaff.id), { staffId: unlinkedStaff.id, specialties: [] })
+        await assert.rejects(service.availableForStaff(randomUUID()), { name: 'not_found_error' })
+        await assert.rejects(service.forUser(randomUUID()), { name: 'not_found_error' })
+        await assert.rejects(service.forUser(missingStaff.id), /registro de personal/)
+        await assert.rejects(service.forUser(user.id), /rol de médico/)
+        const initial = await service.replaceForUser(doctor.id, { specialtyCodes: ['medicina_general', 'pediatria'] })
+        assert.equal(initial.staffId, doctorStaff.id)
+        assert.deepEqual(initial.specialties.map(item => item.code).sort(), ['medicina_general', 'pediatria'])
+        const available = await service.availableForStaff(doctorStaff.id)
+        assert.deepEqual(available.specialties, initial.specialties)
+        assert.ok(available.specialties.every(item => item.sections.length > 0))
+        const existing = await targetDb.select().from(schema.staffSpecialties).where(eq(schema.staffSpecialties.staffMemberId, doctorStaff.id))
+        await assert.rejects(service.replaceForUser(doctor.id, { specialtyCodes: ['medicina_general', 'desconocida'] }), /no existen/)
+        await assert.rejects(service.replaceForUser(doctor.id, { specialtyCodes: ['cardiologia'] }), /no están disponibles/)
+        assert.deepEqual((await service.forUser(doctor.id)).specialties, initial.specialties)
+
+        await service.replaceForUser(doctor.id, { specialtyCodes: [] })
+        assert.deepEqual((await service.forUser(doctor.id)).specialties, [])
+        await service.replaceForUser(doctor.id, { specialtyCodes: ['medicina_general', 'pediatria'] })
+        const restored = await targetDb.select().from(schema.staffSpecialties).where(eq(schema.staffSpecialties.staffMemberId, doctorStaff.id))
+        assert.deepEqual(restored.map(row => row.id).sort(), existing.map(row => row.id).sort())
+        await targetDb.update(schema.medicalSpecialties).set({ isActive: false }).where(eq(schema.medicalSpecialties.code, 'pediatria'))
+        assert.deepEqual((await service.availableForStaff(doctorStaff.id)).specialties.map(item => item.code), ['medicina_general'])
+        const retained = await service.replaceForUser(doctor.id, { specialtyCodes: ['pediatria'] })
+        assert.equal(retained.specialties[0].isActive, false)
+        assert.deepEqual((await service.availableForStaff(doctorStaff.id)).specialties, [])
+        await service.replaceForUser(doctor.id, { specialtyCodes: [] })
+        await assert.rejects(service.replaceForUser(doctor.id, { specialtyCodes: ['pediatria'] }), /no están disponibles/)
+        await targetDb.update(schema.medicalSpecialties).set({ isActive: true }).where(eq(schema.medicalSpecialties.code, 'pediatria'))
+
+        await Promise.all([
+          service.replaceForUser(doctor.id, { specialtyCodes: ['medicina_general'] }),
+          service.replaceForUser(doctor.id, { specialtyCodes: ['pediatria'] }),
+        ])
+        const finalCodes = (await service.forUser(doctor.id)).specialties.map(item => item.code)
+        assert.ok(finalCodes.length === 1 && ['medicina_general', 'pediatria'].includes(finalCodes[0]))
+        const selectedCode = finalCodes[0]
+        await targetDb.update(schema.medicalSpecialties).set({ deletedAt: new Date() }).where(eq(schema.medicalSpecialties.code, selectedCode))
+        assert.deepEqual((await service.availableForStaff(doctorStaff.id)).specialties, [])
+        await targetDb.update(schema.medicalSpecialties).set({ deletedAt: null }).where(eq(schema.medicalSpecialties.code, selectedCode))
+        await targetDb.update(schema.staffMembers).set({ deletedAt: new Date() }).where(eq(schema.staffMembers.id, doctorStaff.id))
+        await assert.rejects(service.availableForStaff(doctorStaff.id), { name: 'not_found_error' })
+        await targetDb.update(schema.staffMembers).set({ deletedAt: null }).where(eq(schema.staffMembers.id, doctorStaff.id))
+        await TenantContext.run(freshPool, freshDb, async () => {
+          await assert.rejects(service.forUser(doctor.id), { name: 'not_found_error' })
+          await assert.rejects(service.availableForStaff(doctorStaff.id), { name: 'not_found_error' })
+        })
+      })
       await t.test('clinical profile versions preserve snapshots, reject stale saves and roll back atomically', async () => {
         const service = new ClinicalProfileService()
         assert.equal((await service.get(patient.id)).version, 0)
@@ -248,9 +377,77 @@ test('target tenant schema and database workflows', {
       const careService = new VisitsService({} as any, {} as any, new StockService(stock),
         new InvoiceService({} as any, new MysqlInvoiceRepository()),
         { getDefaultConsultaService: async () => ({ id: randomUUID(), name: 'Consulta', price: 0 }) } as any,
-        new MysqlVisitsRepository(), expedienteRepo)
+        new MysqlVisitsRepository(), expedienteRepo, new EncounterSpecialtyService(new DrizzleEncounterSpecialtyRepository()))
       // This test targets clinical persistence; no background billing trail or external services.
       ;(careService as any).recordBillingTrail = async () => {}
+
+      await t.test('outpatient specialty answers are atomic, editable and interpreted using their saved definition', async () => {
+        const [doctor] = await targetDb.insert(schema.staffMembers).values({ firstName: 'Specialty', lastName: 'Doctor' }).$returningId()
+        const [general] = await targetDb.select().from(schema.medicalSpecialties).where(eq(schema.medicalSpecialties.code, 'medicina_general'))
+        const [pediatrics] = await targetDb.select().from(schema.medicalSpecialties).where(eq(schema.medicalSpecialties.code, 'pediatria'))
+        await targetDb.insert(schema.staffSpecialties).values([
+          { staffMemberId: doctor.id, specialtyId: general.id }, { staffMemberId: doctor.id, specialtyId: pediatrics.id },
+        ])
+        const baseline = { doctor: doctor.id, patient: patient.id, origin: 'visits' }
+        try {
+          const plain = await careService.createVisit(baseline)
+          assert.equal((await careService.findVisitById(plain.visit)).visit.specialty, null)
+          const beforeVisits = (await targetDb.select().from(schema.clinicalEncounters)).length
+          const beforeInvoices = (await targetDb.select().from(schema.invoices)).length
+          await assert.rejects(careService.createVisit({ ...baseline, specialty: { code: 'desconocida', values: {} } }), /no está activa/)
+          await assert.rejects(careService.createVisit({ ...baseline, origin: 'emergency', specialty: { code: 'medicina_general' } }),
+            (error: any) => error.name === 'validation_errors' && error.errors.some((item: any) => /solo se registran/.test(item.msg)))
+          assert.equal((await targetDb.select().from(schema.clinicalEncounters)).length, beforeVisits)
+          assert.equal((await targetDb.select().from(schema.invoices)).length, beforeInvoices)
+
+          const created = await careService.createVisit({ ...baseline, specialty: { code: 'medicina_general',
+            values: { caracteristicas_del_dolor: 'Dolor leve' } } })
+          const first = (await careService.findVisitById(created.visit)).visit.specialty
+          assert.equal(first.name, general.name)
+          assert.deepEqual(first.sections, general.sections)
+          assert.deepEqual(first.values, { caracteristicas_del_dolor: 'Dolor leve' })
+          await Promise.all([
+            careService.editVisit({ id: created.visit, body: { specialty: { code: 'medicina_general', values: { estado_de_hidratacion: 'Normal' } } } }),
+            careService.editVisit({ id: created.visit, body: { specialty: { code: 'medicina_general', values: { estado_general: 'Bueno' } } } }),
+          ])
+          await targetDb.update(schema.medicalSpecialties).set({ name: 'Nuevo nombre', sections: [], isActive: false })
+            .where(eq(schema.medicalSpecialties.id, general.id))
+          await targetDb.update(schema.staffSpecialties).set({ deletedAt: new Date() })
+            .where(and(eq(schema.staffSpecialties.staffMemberId, doctor.id), eq(schema.staffSpecialties.specialtyId, general.id)))
+          await careService.editVisit({ id: created.visit, body: { specialty: { code: 'medicina_general',
+            values: { caracteristicas_del_dolor: 'Dolor moderado' } } } })
+          const saved = (await careService.findVisitById(created.visit)).visit.specialty
+          assert.equal(saved.name, general.name)
+          assert.deepEqual(saved.sections, general.sections)
+          assert.deepEqual(saved.values, { caracteristicas_del_dolor: 'Dolor moderado', estado_de_hidratacion: 'Normal', estado_general: 'Bueno' })
+          await assert.rejects(careService.editVisit({ id: created.visit, body: { notes: 'No guardar', specialty: { code: 'medicina_general', values: { desconocido: 'x' } } } }), /no pertenece/)
+          await assert.rejects(careService.editVisit({ id: created.visit, body: { specialty: null } }), /no se puede quitar/i)
+          await assert.rejects(careService.editVisit({ id: created.visit, body: { specialty: { code: 'pediatria' } } }), /no se puede cambiar/i)
+          for (const body of [{ doctor: staff.id }, { patient: randomUUID() }]) {
+            await assert.rejects(careService.editVisit({ id: created.visit, body }),
+              (error: any) => error.name === 'validation_errors' && error.errors.some((item: any) => /médico o paciente/.test(item.msg)))
+          }
+          assert.notEqual((await careService.findVisitById(created.visit)).visit.notes, 'No guardar')
+
+          const originalUpsert = expedienteRepo.upsert
+          expedienteRepo.upsert = async () => { throw new Error('Simulated record failure') }
+          try {
+            await assert.rejects(careService.editVisit({ id: created.visit, body: { specialty: { code: 'medicina_general',
+              values: { estado_general: 'No guardar' } }, expediente: { standard: { chiefComplaint: 'Test' } } } }), /Simulated record failure/)
+          } finally { expedienteRepo.upsert = originalUpsert }
+          assert.deepEqual((await careService.findVisitById(created.visit)).visit.specialty.values, saved.values)
+          await careService.editVisit({ id: created.visit, body: { specialty: { code: 'medicina_general', values: {
+            caracteristicas_del_dolor: null, estado_de_hidratacion: null, estado_general: null,
+          } } } })
+          await careService.editVisit({ id: created.visit, body: { specialty: { code: 'pediatria' } } })
+          assert.equal((await careService.findVisitById(created.visit)).visit.specialty.code, 'pediatria')
+          await careService.editVisit({ id: created.visit, body: { specialty: null } })
+          assert.equal((await careService.findVisitById(created.visit)).visit.specialty, null)
+        } finally {
+          await targetDb.update(schema.medicalSpecialties).set({ name: general.name, sections: general.sections, isActive: general.isActive })
+            .where(eq(schema.medicalSpecialties.id, general.id))
+        }
+      })
 
       await t.test('visit stock edits use the original location, serialize deltas and block paid-invoice changes', async () => {
         const [product] = await targetDb.insert(schema.products).values({ name: 'Scoped consumable', unitPrice: '10.00' }).$returningId()

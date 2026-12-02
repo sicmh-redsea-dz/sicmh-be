@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { AuthService } from '../application/services/auth.service'
 import { requireInventoryLocationPermissions, requireVisitOriginPermission } from '../api/middlewares/permission.middleware'
 import { TenantContext } from '../infrastructure/database/TenantContext'
+import { visitsRoutes } from '../api/routes/visits.route'
 
 const invoke = async (guard: any, permissions: string[], parts: any = {}) => {
   const req = { currentUser: { permissions }, params: {}, query: {}, body: {}, ...parts }
@@ -98,9 +99,17 @@ test('a transferred outpatient visit cannot bypass the outpatient inventory feat
   })
 })
 
+test('specialty edits also require outpatient update permission on transferred visits', async () => {
+  const route = (visitsRoutes as any).stack.find((entry: any) => entry.route?.path === '/edit/:id' && entry.route.methods.patch)
+  const specialtyGuard = route.route.stack[1].handle
+  assert.equal((await invoke(specialtyGuard, ['visits.emergency.update'], { body: { notes: 'ok' } })).continued, true)
+  assert.equal((await invoke(specialtyGuard, ['visits.emergency.update'], { body: { specialty: null } })).status, 403)
+  assert.equal((await invoke(specialtyGuard, ['visits.outpatient.update'], { body: { specialty: { code: 'cardiologia' } } })).continued, true)
+})
+
 test('stock deltas reject negative, fractional and duplicate quantities and use server location', async () => {
   const { VisitsService } = await import('../application/services/visits.service')
-  const service: any = new VisitsService({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any)
+  const service: any = new VisitsService({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any)
   for (const incoming of [[{ id: 'p', qty: -1 }], [{ id: 'p', qty: 1.5 }], [{ id: 'p', qty: 1 }, { id: 'p', qty: 2 }]])
     assert.throws(() => service.computeStockDelta([], incoming, 'emergency'))
   assert.deepEqual(service.computeStockDelta([{ stockId: 'p', stockQty: 2 }], [], 'emergency'),
