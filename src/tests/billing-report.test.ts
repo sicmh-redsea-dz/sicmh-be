@@ -150,3 +150,62 @@ test('a joined duplicate invoice header is counted once, without collapsing char
   assert.equal(report.summary.counts.invoices, 1)
   assert.equal(report.summary.totals.invoiceTotal, 1000)
 })
+
+
+test('doctor filter scopes invoices, manual charges, inventory, movements and every summary for the same patient', async () => {
+  const rows = [Object.assign(invoice('one', 1250), { doctorId: 'doctor-a', Doctor: 'Doctor A' }),
+    Object.assign(invoice('two', 900), { doctorId: 'doctor-b', Doctor: 'Doctor B' })]
+  const received: BillingFilters[] = []
+  const svc = new BillingService({} as any, {} as any, {
+    fetchInvoiceLedger: async filter => { received.push(filter); return rows.filter(row => !filter.doctorId || row.doctorId === filter.doctorId) },
+    fetchInventoryLedger: async filter => { received.push(filter); return filter.doctorId === 'doctor-a' ? [stockItem('one', 250)] : [] },
+  }, { load: async () => ({ items: [charge('one', 1000), charge('two', 900),
+    charge('unknown', 80, { reference: undefined })] }) } as any,
+  { load: async () => ({ events: [
+    { id: 'a', patientId: 'patient', patientName: 'Test', invoiceNumber: 'one', occurredAt: date, toStation: 'consulta' },
+    { id: 'b', patientId: 'patient', patientName: 'Test', invoiceNumber: 'two', occurredAt: date, toStation: 'consulta' },
+  ] }) } as any,
+  { load: async () => ({ encounters: [] }) } as any,
+  { fetchDoctors: async () => [{ PersonalID: 'doctor-a', NombreDoctor: 'Doctor A' }] } as any)
+  const report = await svc.getReport({ ...filters, doctorId: 'doctor-a' })
+  assert.ok(received.every(filter => filter.doctorId === 'doctor-a'))
+  assert.equal(report.doctor?.name, 'Doctor A')
+  assert.equal(report.summary.totals.invoiceTotal, 1250)
+  assert.equal(report.summary.counts.invoices, 1)
+  assert.equal(report.ledger.length, 2)
+  assert.equal(sum(report.ledger), 1250)
+  assert.equal(report.summary.byPatient[0].total, 1250)
+  assert.equal(report.summary.byDay[0].total, 1250)
+  assert.equal(sum(report.summary.byCategory), 1250)
+  assert.equal(sum(report.summary.byStation), 1250)
+  assert.deepEqual(report.movements.map(event => event.id), ['a'])
+  const html = (svc as any).renderReportTemplate(report)
+  assert.match(html, /Doctor: Doctor A/)
+  const empty = await svc.getReport({ ...filters, doctorId: 'unknown-doctor' })
+  assert.equal(empty.ledger.length, 0)
+  assert.equal(empty.movements.length, 0)
+  assert.equal(empty.summary.totals.invoiceTotal, 0)
+  const all = await svc.getReport(filters)
+  assert.equal(all.summary.totals.invoiceTotal, 2150)
+  assert.equal(all.movements.length, 2)
+})
+
+test('both SQL ledger queries bind the invoice doctor id', async () => {
+  const { MysqlBillingRepository } = await import('../infrastructure/repositories/mysql-billing.repository')
+  const { TenantContext } = await import('../infrastructure/database/TenantContext')
+  const { MySqlDialect } = await import('drizzle-orm/mysql-core')
+  const dialect = new MySqlDialect()
+  const predicates: any[] = []
+  const chain: any = { from: () => chain, innerJoin: () => chain, leftJoin: () => chain,
+    where: (condition: any) => { predicates.push(dialect.sqlToQuery(condition)); return chain }, orderBy: async () => [] }
+  await TenantContext.run({} as any, { select: () => chain } as any, async () => {
+    const repository = new MysqlBillingRepository()
+    await repository.fetchInvoiceLedger({ ...filters, doctorId: 'doctor-a' })
+    await repository.fetchInventoryLedger({ ...filters, doctorId: 'doctor-a' })
+  })
+  assert.equal(predicates.length, 2)
+  for (const query of predicates) {
+    assert.match(query.sql, /staff_member_id.*= \?/)
+    assert.ok(query.params.includes('doctor-a'))
+  }
+})

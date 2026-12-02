@@ -15,8 +15,8 @@ export const normalizeClinicalOrigin = (value: unknown): string | null => {
 }
 
 export const permissionForLocationCode = (code: string): Permission | null => ({
-  main: 'inventory.read', outpatient: 'visits.outpatient.read', emergency: 'visits.emergency.read',
-  operating_room: 'visits.operating_room.read', hospitalization: 'visits.hospitalization.read',
+  main: 'inventory.main.read', outpatient: 'inventory.outpatient.read', emergency: 'inventory.emergency.read',
+  operating_room: 'inventory.operating_room.read', hospitalization: 'inventory.hospitalization.read',
 }[code] as Permission | undefined) ?? null
 
 export const requireInventoryLocationPermissions = (source: 'query' | 'transfer' | 'stock') =>
@@ -37,7 +37,7 @@ export const requireInventoryLocationPermissions = (source: 'query' | 'transfer'
           .where(and(or(eq(inventoryLocations.id, value), eq(inventoryLocations.code, value)), isNull(inventoryLocations.deletedAt))).limit(1)
         const required = location && permissionForLocationCode(location.code)
         if (!required) { res.status(400).json({ message: 'Invalid inventory location.' }); return }
-        const clinical = location.code === 'main' ? 'visits.outpatient.read' : required
+        const clinical = location.code === 'main' ? 'visits.outpatient.read' : `visits.${location.code}.read`
         const allowed = source === 'stock'
           ? permissions.has(clinical as Permission) || permissions.has(clinical.replace('.read', '.update') as Permission)
           : permissions.has(required)
@@ -48,7 +48,7 @@ export const requireInventoryLocationPermissions = (source: 'query' | 'transfer'
   }
 
 /** Authoritative module/trail lookup; never authorize an existing visit from the request body. */
-export const requireVisitOriginPermission = (action: 'read' | 'update', source: 'query' | 'body' | 'id' | 'module' | 'operating-room') =>
+export const requireVisitOriginPermission = (action: 'read' | 'create' | 'update', source: 'query' | 'body' | 'id' | 'module' | 'operating-room') =>
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       const user = await resolveUser(req)

@@ -1,3 +1,5 @@
+import { upgradeSpecialty } from '../../domain/catalogs/specialty-template-revisions'
+import { GYNECOLOGY, PREGNANCY, LMP, DUE_DATE, estimatedDueDate } from '../../domain/entities/pregnancy'
 import { EncounterSpecialtyRepository } from '../ports/encounter-specialty.repository'
 import { EncounterSpecialty, EncounterSpecialtyView } from '../../domain/entities/EncounterSpecialty'
 
@@ -30,7 +32,7 @@ export class EncounterSpecialtyService {
   }
 
   view(record: EncounterSpecialty | null): EncounterSpecialtyView | null {
-    return record ? { ...record.definition, values: record.values } : null
+    return record ? { ...upgradeSpecialty(record.definition), values: record.values } : null
   }
 
   /** Must run in the same transaction as the encounter write. */
@@ -53,11 +55,23 @@ export class EncounterSpecialtyService {
       if (!available) throw validation('La especialidad no está activa o no está asignada al médico de la consulta.')
       record = { specialtyId: available.id, definition: available.definition, values: {} }
     }
+    record.definition = upgradeSpecialty(record.definition)
     const fieldCodes = new Set(record.definition.sections.flatMap(section => section.fields.map(field => field.code)))
     for (const [key, value] of Object.entries(incoming.values)) {
       if (!fieldCodes.has(key)) throw validation(`El campo ${key} no pertenece a la especialidad de esta consulta.`)
       if (value === null || value.trim() === '') delete record.values[key]
       else record.values[key] = value
+    }
+    if (record.definition.code === GYNECOLOGY && (PREGNANCY in incoming.values || LMP in incoming.values)) {
+      const applies = record.values[PREGNANCY]
+      if (applies !== undefined && !['true', 'false'].includes(applies)) throw validation('Embarazo aplicable debe ser true o false.')
+      if (applies === 'true') {
+        const lmp = record.values[LMP]
+        const due = lmp ? estimatedDueDate(lmp) : null
+        if (lmp && !due) throw validation('La fecha de ?ltima menstruaci?n debe ser una fecha v?lida (AAAA-MM-DD).')
+        if (due) record.values[DUE_DATE] = due
+        else delete record.values[DUE_DATE]
+      } else if (applies === 'false') delete record.values[DUE_DATE]
     }
     await this.repository.save(encounterId, record)
   }

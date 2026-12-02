@@ -280,16 +280,6 @@ export class MysqlInvoiceRepository implements InvoiceRepository {
     return service ? { ServicioID: service.id, NombreServicio: service.name, Precio: Number(service.price) } : null
   }
 
-  async fetchFirstService(): Promise<{ ServicioID: string; NombreServicio: string; Precio: number } | null> {
-    const [service] = await TenantContext.getDb()
-      .select()
-      .from(services)
-      .where(isNull(services.deletedAt))
-      .orderBy(services.createdAt)
-      .limit(1)
-    return service ? { ServicioID: service.id, NombreServicio: service.name, Precio: Number(service.price) } : null
-  }
-
   async findById(facturaId: string, lockForUpdate = false): Promise<Record<string, unknown> | null> {
     const query = this.baseQuery()
       .where(and(eq(invoices.id, facturaId), isNull(invoices.deletedAt)))

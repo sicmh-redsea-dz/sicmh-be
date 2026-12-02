@@ -1,3 +1,4 @@
+import { normalizeRoleName } from '../permissions/permissions'
 import { NextFunction, Request, Response } from 'express'
 import { ServiceContainer } from '../../infrastructure/container/service.container'
 import { TokenPayload } from '../../utils/jwtUtils'
@@ -89,7 +90,12 @@ export class AttachmentsController {
   }
 
   @asyncHandler({ mode: 'payload', statusCode: 201 })
-  async uploadPrescriptionAsset(req: Request): Promise<any> {
+  async uploadPrescriptionAsset(req: Request, res: Response): Promise<any> {
+    const current = (req as any).currentUser
+    if (!(current?.roles ?? []).some((role: string) => normalizeRoleName(role) === 'doctor')) {
+      res.status(403).json({ message: 'Solo los m?dicos pueden guardar firma y sello.' })
+      return
+    }
     const user = (req as any).user as TokenPayload
     const file = (req as any).file as Express.Multer.File | undefined
     const type = String(req.params['type'] ?? '')
@@ -115,7 +121,7 @@ export class AttachmentsController {
     const user = (req as any).user as TokenPayload
     const attachment = await this.service.getForAccess(String(req.params['id']), user.codigoEmpresa)
 
-    // Audit before serving any bytes — every /view and /download hit is logged.
+    // Audit before serving any bytes â€” every /view and /download hit is logged.
     await this.service.logAccess(attachment.id, user.uid, req.ip ?? null)
     await trackDocumentDelivery(req, res, {
       documentType: 'attachment', attachmentId: attachment.id,

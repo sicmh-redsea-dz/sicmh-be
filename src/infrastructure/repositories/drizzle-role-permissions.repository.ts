@@ -1,3 +1,4 @@
+import { ensurePermissionCatalog } from '../database/permission-catalog'
 import { and, eq, isNull } from 'drizzle-orm'
 import { RolePermissionsRepository } from '../../application/ports/role-permissions.repository'
 import { RolePermissionsStore } from '../../domain/entities/AccessControl'
@@ -35,29 +36,25 @@ export class DrizzleRolePermissionsRepository implements RolePermissionsReposito
   }
 
   async save(store: RolePermissionsStore): Promise<void> {
-    const db = TenantContext.getDb()
-    const roleRows = await db.select().from(roles).where(isNull(roles.deletedAt))
-    const permissionRows = await db.select().from(permissions).where(isNull(permissions.deletedAt))
-    const permissionByKey = new Map(permissionRows.map((permission) => [permission.key, permission.id]))
-
-    for (const [roleKey, override] of Object.entries(store.roles)) {
-      const role = roleRows.find((candidate) => candidate.key === roleKey)
-      if (!role) continue
-      await db
-        .update(rolePermissions)
-        .set({ deletedAt: new Date() })
-        .where(and(eq(rolePermissions.roleId, role.id), isNull(rolePermissions.deletedAt)))
-
-      for (const [effect, keys] of [['grant', override.grants], ['revoke', override.revokes]] as const) {
-        for (const key of keys ?? []) {
-          const permissionId = permissionByKey.get(key)
-          if (!permissionId) continue
-          await db
-            .insert(rolePermissions)
-            .values({ roleId: role.id, permissionId, effect })
-            .onDuplicateKeyUpdate({ set: { effect, deletedAt: null } })
+    await TenantContext.getDb().transaction(async db => {
+      const permissionByKey = await ensurePermissionCatalog(db)
+      for (const [roleKey, override] of Object.entries(store.roles)) {
+        const [target] = await db.select({ id: roles.id }).from(roles)
+          .where(and(eq(roles.key, roleKey), isNull(roles.deletedAt))).limit(1).for('update')
+        if (!target) throw Object.assign(new Error('El destinatario de permisos no existe.'), {
+          name: 'validation_errors', errors: [{ msg: 'El destinatario de permisos no existe.' }],
+        })
+        await db.update(rolePermissions).set({ deletedAt: new Date() })
+          .where(and(eq(rolePermissions.roleId, target.id), isNull(rolePermissions.deletedAt)))
+        for (const [effect, keys] of [['grant', override.grants], ['revoke', override.revokes]] as const) {
+          for (const key of keys ?? []) {
+            const permissionId = permissionByKey.get(key)
+            if (!permissionId) throw new Error(`Permiso no registrado: ${key}`)
+            await db.insert(rolePermissions).values({ roleId: target.id, permissionId, effect })
+              .onDuplicateKeyUpdate({ set: { effect, deletedAt: null } })
+          }
         }
       }
-    }
+    })
   }
 }

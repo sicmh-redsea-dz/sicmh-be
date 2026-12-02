@@ -207,7 +207,7 @@ export class VisitsService {
     createVisit = async (createVisitPayload: CreateVisitPayload, actorId?: string): Promise<any> => {
         const profileReview = createVisitPayload.clinicalProfileReview === undefined ? undefined
             : validateClinicalProfileReview(createVisitPayload.clinicalProfileReview)
-        if (profileReview && createVisitPayload.origin !== 'visits') throw this.buildValidationError(['La ficha clinica se revisa desde consulta externa.'])
+        if (profileReview && !['visits', 'emergency', 'oroom', 'hospitalization'].includes(createVisitPayload.origin)) throw this.buildValidationError(['El origen de la atencion no permite revisar la ficha clinica.'])
         if (profileReview) {
             const { familyHst, backgroundHst, pathologicalHst, surgicalHst, allergies, currentMeds } = profileReview.data
             createVisitPayload = { ...createVisitPayload, familyHst, backgroundHst, pathologicalHst, surgicalHst,
@@ -230,11 +230,6 @@ export class VisitsService {
         translatedFields['isActive'] = true
         translatedFields['TipoVisita'] = ORIGIN_TO_VISIT_TYPE[originKey]
 
-        // Resolve the default consulta service BEFORE creating the invoice so its
-        // price is part of the initial Monto instead of a follow-up UPDATE that
-        // could silently fail and leave the invoice at 0.00
-        let consultaService: { id: string; name: string; price: number } | null = null
-
         let invoice: { id: string; invoiceNumber: string }
         let insertId: string
 
@@ -247,14 +242,6 @@ export class VisitsService {
 
                 if ( stockItems && stockItems.length > 0 )
                     amount = await this.stockService.readAmountByStockQty( stockItems )
-
-                if (originKey === 'visits') {
-                    consultaService = await this.billingService.getDefaultConsultaService()
-                    if (!consultaService) throw this.buildValidationError(['Configure el servicio de consulta antes de registrar una consulta externa.'])
-                    if (consultaService) {
-                        amount += consultaService.price
-                    }
-                }
 
                 const createdInvoice: { id: string; invoiceNumber: string } = await this.invoiceService.createInvoice({ date, doctor, patient, amount })
                 translatedFields['FacturaID'] = createdInvoice.id
@@ -280,7 +267,7 @@ export class VisitsService {
                         createdAt: now, updatedAt: now,
                     })
                 }
-                await this.recordBillingTrail({ patient, doctor, originKey, invoice: createdInvoice, visitId, date, consultaService })
+                await this.recordBillingTrail({ patient, doctor, originKey, invoice: createdInvoice, visitId, date })
                 return { invoice: createdInvoice, insertId: visitId }
             })
 
@@ -301,9 +288,8 @@ export class VisitsService {
         invoice: { id: string; invoiceNumber: string }
         visitId: string
         date: string
-        consultaService: { id: string; name: string; price: number } | null
     }): Promise<void> => {
-        const { patient, doctor, originKey, invoice, visitId, date, consultaService } = args
+        const { patient, doctor, originKey, invoice, visitId, date } = args
 
         let billingPatientName = ''
         let billingEncounterId: string | undefined
@@ -334,20 +320,6 @@ export class VisitsService {
             throw err
         }
 
-        if (consultaService) {
-            try {
-                await this.billingService.addConsultaServiceLedgerItem({
-                    invoiceNumber: invoice.invoiceNumber,
-                    patientId: patient,
-                    patientName: billingPatientName,
-                    encounterId: billingEncounterId,
-                    occurredAt: date,
-                    service: consultaService
-                })
-            } catch (err) {
-                throw err
-            }
-        }
     }
 
     private removeUndefined(obj: Record<string, any>): Record<string, any> {

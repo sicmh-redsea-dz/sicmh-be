@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto'
 import { and, gt, eq, isNull, like, or, sql, sum } from 'drizzle-orm'
 import { InventoryRepository } from '../../application/ports/inv.repository'
 import { TenantContext } from '../database/TenantContext'
-import { inventoryStock, products } from '../database/schema/tenant'
+import { encounterProducts, inventoryStock, products } from '../database/schema/tenant'
 import { changeInventory, inventoryError, inventoryLocationId, requireQuantity } from './inventory-balances'
 
 export class MysqlInvRepository implements InventoryRepository {
@@ -71,6 +71,25 @@ export class MysqlInvRepository implements InventoryRepository {
         const difference = quantity - Number(balance?.quantity ?? 0)
         if (difference) await changeInventory({ productId: id, locationId, quantity: difference, type: 'adjustment' })
       }
+      return 1
+    })
+  }
+
+  async delete(id: string): Promise<number> {
+    return TenantContext.transaction(async () => {
+      const db = TenantContext.getDb()
+      // Use the same product lock as transfers, adjustments and consumption.
+      const [product] = await db.select({ id: products.id }).from(products)
+        .where(and(eq(products.id, id), isNull(products.deletedAt))).for('update')
+      if (!product) return 0
+      const [balance] = await db.select({ id: inventoryStock.id }).from(inventoryStock)
+        .where(and(eq(inventoryStock.productId, id), isNull(inventoryStock.deletedAt), gt(inventoryStock.quantity, 0))).limit(1)
+      if (balance) throw inventoryError('No se puede eliminar un producto con existencias. Corrija las cantidades en todas las ubicaciones antes de eliminarlo.')
+      const [used] = await db.select({ id: encounterProducts.id }).from(encounterProducts)
+        .where(and(eq(encounterProducts.productId, id), isNull(encounterProducts.deletedAt), gt(encounterProducts.quantity, 0))).limit(1)
+      if (used) throw inventoryError('No se puede eliminar un producto vinculado a atenciones. Se conserva para permitir consultar y corregir sus insumos.')
+      // Keep balances, movements and invoice references intact for historical queries.
+      await db.update(products).set({ deletedAt: new Date() }).where(eq(products.id, id))
       return 1
     })
   }

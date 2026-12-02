@@ -2,6 +2,7 @@ export interface BillingFilters {
   from: string
   to: string
   patientIds?: string[]
+  doctorId?: string
 }
 
 export interface BillingInvoiceRow {

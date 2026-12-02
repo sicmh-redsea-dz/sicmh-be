@@ -13,7 +13,7 @@ const attachmentsController = new AttachmentsController();
 const attachmentCaptureController = new AttachmentCaptureController();
 
 router.get('/:id/clinical-profile',
-  requireAnyPermission(['visits.outpatient.read', 'visits.outpatient.update']),
+  requireAnyPermission(['visits.outpatient.read', 'visits.outpatient.update', 'visits.emergency.read', 'visits.emergency.update', 'visits.operating_room.read', 'visits.operating_room.update', 'visits.hospitalization.read', 'visits.hospitalization.update']),
   validateGetPatient,
   patientController.getClinicalProfile.bind(patientController));
 

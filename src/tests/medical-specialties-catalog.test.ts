@@ -6,7 +6,7 @@ test('initial specialty catalog preserves the source counts and unambiguous code
   const expectedCounts: Record<string, number> = {
     medicina_general: 9,
     pediatria: 12,
-    ginecologia_y_obstetricia: 20,
+    ginecologia_y_obstetricia: 28,
     medicina_interna: 11,
     cardiologia: 15,
     traumatologia_y_ortopedia: 15,

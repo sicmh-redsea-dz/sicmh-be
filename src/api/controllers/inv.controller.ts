@@ -50,6 +50,11 @@ export class InvController {
     }
 
     @asyncHandler()
+    deleteArticle(req: Request): Promise<any> {
+        return this.invService.deleteArticle(String(req.params.id))
+    }
+
+    @asyncHandler()
     patchArticle( req: Request ) {
         const { id } = req.params
         const body = req.body

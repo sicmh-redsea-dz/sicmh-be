@@ -37,6 +37,9 @@ export class InvoiceService {
     }
 
     createInvoice = async (createInvoicePayload: any): Promise<any> => {
+        if (createInvoicePayload.origin && createInvoicePayload.lineItems !== undefined) {
+            return this.createInvoiceWithCharges(createInvoicePayload)
+        }
         const invoiceNum = generateShortenedUuid()
 
         if (createInvoicePayload.origin)
@@ -58,6 +61,54 @@ export class InvoiceService {
             console.log('error creating invoice ::: ', err.message)
             throw err
         }
+    }
+
+    private createInvoiceWithCharges = async (payload: any): Promise<any> => {
+        const invalid = (message: string): never => {
+            const error = new Error(message)
+            error.name = 'validation_errors'
+            ;(error as any).errors = [{ msg: message }]
+            throw error
+        }
+        if (!Array.isArray(payload.lineItems) || !payload.lineItems.length || payload.lineItems.length > 100) {
+            invalid('Agrega al menos un servicio o cargo a la factura (máximo 100).')
+        }
+        if (!this.billingService) throw new Error('Billing service unavailable')
+        const billing = this.billingService
+        return TenantContext.withLock('clinical_workflows', async () => {
+            const charges: { description: string; quantity: number; unitPrice: number }[] = []
+            for (const item of payload.lineItems) {
+                if (!item || typeof item !== 'object') invalid('Cargo inválido.')
+                const quantity = Number(item.quantity ?? 1)
+                let description = String(item.description ?? '').trim()
+                let unitPrice = Number(item.unitPrice)
+                if (item.serviceId) {
+                    const service = await this.invoiceRepo.fetchServiceById(String(item.serviceId))
+                    if (!service) invalid('El servicio seleccionado ya no está disponible.')
+                    description = service!.NombreServicio
+                    unitPrice = Number(service!.Precio)
+                }
+                if (!description || description.length > 500 || !Number.isSafeInteger(quantity) || quantity < 1
+                    || !Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(quantity * unitPrice)) {
+                    invalid('Cada cargo requiere descripción, cantidad entera positiva y precio no negativo.')
+                }
+                charges.push({ description, quantity, unitPrice })
+            }
+            const elderly = Number(payload.elderlyDiscount ?? 0)
+            const promo = Number(payload.discount ?? 0)
+            if (![elderly, promo].every(value => Number.isFinite(value) && value >= 0 && value <= 100)) {
+                invalid('Los descuentos deben estar entre 0 y 100.')
+            }
+            const subtotal = charges.reduce((sum, item) => sum + Math.round(item.quantity * item.unitPrice * 100), 0)
+            const amount = Math.round(subtotal * (1 - Math.min(100, elderly + promo) / 100)) / 100
+            const invoice = await this.createInvoice({ ...payload, origin: false, lineItems: undefined, amount: 0 })
+            for (const charge of charges) {
+                await billing.createManualCharge({ ...charge, patientId: payload.patient, invoiceNumber: invoice.invoiceNumber,
+                    station: 'otros', category: 'servicio', occurredAt: payload.date, status: 'Pendiente' })
+            }
+            await this.updateInvById(invoice.invoiceNumber, { ...payload, amount })
+            return invoice
+        })
     }
 
     getInvByFacturaId = async (facturaId: string, lockForUpdate = false): Promise<Record<string, any> | null> => {

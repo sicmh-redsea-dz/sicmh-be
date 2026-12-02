@@ -10,8 +10,14 @@ export type Permission =
   | 'visits.delete'
   | 'visits.inventory.manage'
   | 'inventory.read'
+  | 'inventory.main.read'
+  | 'inventory.outpatient.read'
+  | 'inventory.emergency.read'
+  | 'inventory.operating_room.read'
+  | 'inventory.hospitalization.read'
   | 'inventory.create'
   | 'inventory.update'
+  | 'inventory.delete'
   | 'inventory.transfer'
   | 'invoice.read'
   | 'invoice.create'
@@ -24,12 +30,16 @@ export type Permission =
   | 'attachments.read'
   | 'attachments.create'
   | 'attachments.delete'
+  | 'visits.outpatient.create'
   | 'visits.outpatient.read'
   | 'visits.outpatient.update'
+  | 'visits.emergency.create'
   | 'visits.emergency.read'
   | 'visits.emergency.update'
+  | 'visits.operating_room.create'
   | 'visits.operating_room.read'
   | 'visits.operating_room.update'
+  | 'visits.hospitalization.create'
   | 'visits.hospitalization.read'
   | 'visits.hospitalization.update'
   | 'settings.profile.read'
@@ -56,8 +66,14 @@ export const ALL_PERMISSIONS: Permission[] = [
   'visits.delete',
   'visits.inventory.manage',
   'inventory.read',
+  'inventory.main.read',
+  'inventory.outpatient.read',
+  'inventory.emergency.read',
+  'inventory.operating_room.read',
+  'inventory.hospitalization.read',
   'inventory.create',
   'inventory.update',
+  'inventory.delete',
   'inventory.transfer',
   'invoice.read',
   'invoice.create',
@@ -70,12 +86,16 @@ export const ALL_PERMISSIONS: Permission[] = [
   'attachments.read',
   'attachments.create',
   'attachments.delete',
+  'visits.outpatient.create',
   'visits.outpatient.read',
   'visits.outpatient.update',
+  'visits.emergency.create',
   'visits.emergency.read',
   'visits.emergency.update',
+  'visits.operating_room.create',
   'visits.operating_room.read',
   'visits.operating_room.update',
+  'visits.hospitalization.create',
   'visits.hospitalization.read',
   'visits.hospitalization.update',
   'settings.profile.read',
@@ -103,16 +123,9 @@ export const CLINICAL_UPDATE_PERMISSIONS: Permission[] = [
   'visits.hospitalization.update'
 ]
 
-// Feature-gated permissions are excluded from every role's defaults (including
-// admin) so they stay off for all tenants until granted per tenant via the
-// permissions overrides.
-export const FEATURE_GATED_PERMISSIONS: Permission[] = [
-  'visits.inventory.manage'
-]
+export const FEATURE_GATED_PERMISSIONS: Permission[] = []
 
-const DEFAULT_ADMIN_PERMISSIONS: Permission[] = ALL_PERMISSIONS.filter(
-  (permission) => !FEATURE_GATED_PERMISSIONS.includes(permission)
-)
+const DEFAULT_ADMIN_PERMISSIONS: Permission[] = [...ALL_PERMISSIONS]
 
 const normalize = (value: string): string => {
   return value
@@ -139,7 +152,7 @@ const VISIT_SCOPE_BY_ORIGIN = {
 } as const
 
 type VisitScope = typeof VISIT_SCOPE_BY_ORIGIN[keyof typeof VISIT_SCOPE_BY_ORIGIN]
-type ClinicalAction = 'read' | 'update'
+type ClinicalAction = 'read' | 'create' | 'update'
 
 export const ROLE_PERMISSIONS: Record<RoleKey, Permission[]> = {
   admin: DEFAULT_ADMIN_PERMISSIONS,
@@ -148,17 +161,32 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Permission[]> = {
     'settings.profile.read',
     'settings.profile.update',
     'patients.read',
-    'visits.read',
-    'visits.create',
-    'visits.update',
-    ...CLINICAL_READ_PERMISSIONS,
-    ...CLINICAL_UPDATE_PERMISSIONS,
-    'inventory.read',
-    'invoice.read',
+    'patients.create',
+    'patients.update',
+    'patients.delete',
     'schedule.read',
     'schedule.create',
     'schedule.update',
     'schedule.delete',
+    'invoice.read',
+    'invoice.create',
+    'invoice.update',
+    'invoice.delete',
+    'visits.read',
+    'visits.create',
+    'visits.update',
+    'visits.delete',
+    'visits.outpatient.read',
+    'visits.outpatient.create',
+    'visits.outpatient.update',
+    'visits.inventory.manage',
+    'inventory.read',
+    'inventory.main.read',
+    'inventory.outpatient.read',
+    'inventory.create',
+    'inventory.update',
+    'inventory.delete',
+    'inventory.transfer',
     'attachments.read',
     'attachments.create',
     'attachments.delete',
@@ -168,13 +196,18 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Permission[]> = {
     'settings.profile.read',
     'settings.profile.update',
     'patients.read',
+    'patients.create',
+    'patients.update',
     'visits.read',
     'visits.create',
     'visits.update',
-    ...CLINICAL_READ_PERMISSIONS,
-    ...CLINICAL_UPDATE_PERMISSIONS,
+    'visits.outpatient.read',
+    'visits.outpatient.create',
+    'visits.outpatient.update',
+    'visits.inventory.manage',
     'inventory.read',
-    'schedule.read',
+    'inventory.main.read',
+    'inventory.outpatient.read',
     'attachments.read',
     'attachments.create',
   ],
@@ -198,13 +231,12 @@ export const ROLE_PERMISSIONS: Record<RoleKey, Permission[]> = {
     'dashboard.view',
     'settings.profile.read',
     'settings.profile.update',
-    'patients.read',
+    'schedule.read',
     'visits.read',
-    ...CLINICAL_READ_PERMISSIONS,
-    'inventory.read',
-    'inventory.transfer',
+    'visits.outpatient.read',
+    'invoice.read',
     'attachments.read',
-  ]
+  ],
 }
 
 export const normalizeRoleName = (role: string | null | undefined): RoleKey | null => {

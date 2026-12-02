@@ -501,14 +501,15 @@ test('target tenant schema and database workflows', {
         assert.equal(results.filter(result => result.status === 'rejected').length, 1)
         assert.equal((await repo.findById(visitRow.invoiceId!))!.Estado, 'Pagado')
       })
-      await t.test('missing default consultation service cannot silently create an uncharged visit', async () => {
+      await t.test('consultation saves without looking up an automatic service', async () => {
         const billing = (careService as any).billingService
         const original = billing.getDefaultConsultaService
         const before = (await targetDb.select().from(schema.invoices)).length
-        billing.getDefaultConsultaService = async () => null
+        billing.getDefaultConsultaService = async () => { throw new Error('Automatic service lookup must not run') }
         try {
-          await assert.rejects(careService.createVisit({ doctor: staff.id, patient: patient.id, origin: 'visits' }))
-          assert.equal((await targetDb.select().from(schema.invoices)).length, before)
+          const created = await careService.createVisit({ doctor: staff.id, patient: patient.id, origin: 'visits' })
+          assert.ok(created.visit)
+          assert.equal((await targetDb.select().from(schema.invoices)).length, before + 1)
         } finally { billing.getDefaultConsultaService = original }
       })
       await t.test('each care module creates and edits a minimal visit with automatic invoice/visit dates', async () => {
@@ -529,11 +530,12 @@ test('target tenant schema and database workflows', {
         }
       })
 
-      await t.test('outpatient saves snapshot the reviewed profile and later edits cannot rewrite it', async () => {
+      for (const origin of ['visits', 'emergency', 'oroom', 'hospitalization']) {
+      await t.test(`${origin} saves snapshot the reviewed profile and later edits cannot rewrite it`, async () => {
         const profileService = new ClinicalProfileService()
         const current = await profileService.get(patient.id)
         const data = { ...current.data, pathologicalHst: 'Persistent condition', allergyStatus: 'recorded' as const, allergies: 'Penicilina', currentMeds: 'Habitual medication' }
-        const created = await careService.createVisit({ doctor: staff.id, patient: patient.id, origin: 'visits',
+        const created = await careService.createVisit({ doctor: staff.id, patient: patient.id, origin,
           pathologicalHst: 'Stale form value',
           expediente: { standard: { chiefComplaint: 'Follow up', physicalExam: 'Stable' } },
           clinicalProfileReview: { version: current.version, data } }, user.id)
@@ -550,10 +552,11 @@ test('target tenant schema and database workflows', {
         assert.equal(edited.expediente.standard.allergies, 'Penicilina')
         await assert.rejects(careService.editVisit({ id: created.visit, body: { patient: randomUUID() } }))
         const before = (await targetDb.select().from(schema.invoices)).length
-        await assert.rejects(careService.createVisit({ doctor: staff.id, patient: patient.id, origin: 'visits',
+        await assert.rejects(careService.createVisit({ doctor: staff.id, patient: patient.id, origin,
           clinicalProfileReview: { version: current.version, data } }, user.id), /otra sesion/)
         assert.equal((await targetDb.select().from(schema.invoices)).length, before, 'stale review rolls back invoice creation too')
       })
+      }
 
       await t.test('partial clinical records satisfy the target without requiring blank clinical fields', async () => {
         const created = await careService.createVisit({ doctor: staff.id, patient: patient.id, origin: 'emergency',

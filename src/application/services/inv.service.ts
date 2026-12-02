@@ -72,6 +72,12 @@ export class InvService {
 
     }
 
+    deleteArticle = async (id: string) => {
+        const affected = await this.invRepo.delete(id)
+        if (!affected) throw this.errorHandler('not_found_error', 'El producto no existe o ya fue eliminado.')
+        return { id, deleted: true }
+    }
+
     private errorHandler = (name:string, msg:string) => {
         const err = new Error()
         err.name = name

@@ -1,4 +1,4 @@
-import { billingReportDetails } from './billing-report-details'
+import { billingReportDetails, reportInvoiceNumber } from './billing-report-details'
 import { TenantContext } from '../../infrastructure/database/TenantContext'
 import { randomUUID } from 'crypto'
 
@@ -25,6 +25,7 @@ interface ReportFilters {
   from?: string
   to?: string
   patientIds?: string[]
+  doctorId?: string
   station?: string
   status?: string
 }
@@ -82,13 +83,20 @@ export class BillingService {
     private readonly invoiceRepo: InvoiceRepository
   ) { }
 
+  getReportDoctors = async () => {
+    const rows = await this.invoiceRepo.fetchDoctors()
+    return rows.map(row => ({ id: String(row.PersonalID), name: String(row.NombreDoctor) }))
+  }
+
   getReport = async (filters: ReportFilters) => {
     const { from, to } = this.normalizeRange(filters.from, filters.to)
     const patientIds = filters.patientIds ?? []
     const stationFilter = this.normalizeFilter(filters.station)
     const statusFilter = this.normalizeFilter(filters.status)
 
-    const billingFilters: BillingFilters = { from, to, patientIds }
+    const doctorId = filters.doctorId?.trim() || undefined
+    if (doctorId && !/^[a-zA-Z0-9_-]{1,100}$/.test(doctorId)) throw this.buildValidationError(['Doctor no válido.'])
+    const billingFilters: BillingFilters = { from, to, patientIds, doctorId }
 
     const [invoiceRows, inventoryRows, ledgerStore, movementStore] = await Promise.all([
       this.billingRepo.fetchInvoiceLedger(billingFilters),
@@ -97,7 +105,16 @@ export class BillingService {
       this.movementsRepo.load()
     ])
 
+    const allowedInvoices = new Set(invoiceRows.map(row => row.InvoiceNumber))
+    const encounterStore = doctorId ? await this.encountersRepo.load() : { encounters: [] }
+    const allowedEncounters = new Set(encounterStore.encounters
+      .filter(encounter => encounter.doctorId === doctorId && (!encounter.invoiceNumber || allowedInvoices.has(encounter.invoiceNumber)))
+      .map(encounter => encounter.id))
+    const belongsToDoctor = (invoiceNumber?: string, encounterId?: string) => !doctorId
+      || (invoiceNumber ? allowedInvoices.has(invoiceNumber) : !!encounterId && allowedEncounters.has(encounterId))
+
     const manualItems = ledgerStore.items.filter((item) => {
+      if (!belongsToDoctor(reportInvoiceNumber(item), item.encounterId)) return false
       if (!this.isWithinRange(item.occurredAt, from, to)) return false
       if (patientIds.length > 0 && !patientIds.includes(item.patientId)) return false
       return true
@@ -159,6 +176,7 @@ export class BillingService {
     const invoiceSummaries = invoiceItems.filter(matchesFilters)
 
     const movements = movementStore.events.filter((event) => {
+      if (!belongsToDoctor(event.invoiceNumber, event.encounterId)) return false
       if (!this.isWithinRange(event.occurredAt, from, to)) return false
       if (patientIds.length > 0 && !patientIds.includes(event.patientId)) return false
       if (stationFilter && this.normalizeFilter(event.toStation) !== stationFilter) return false
@@ -178,6 +196,7 @@ export class BillingService {
 
     return {
       summary,
+      doctor: doctorId ? { id: doctorId, name: invoiceRows.find(row => row.Doctor)?.Doctor ?? (await this.getReportDoctors()).find(doctor => doctor.id === doctorId)?.name ?? doctorId } : null,
       ledger: ledgerItems,
       movements
     }
@@ -785,58 +804,6 @@ export class BillingService {
     })
   }
 
-  public getDefaultConsultaService = async (): Promise<{ id: string; name: string; price: number } | null> => {
-    const service = await this.invoiceRepo.fetchFirstService()
-    if (!service) {
-      console.warn('getDefaultConsultaService: no services found in DB')
-      return null
-    }
-    return {
-      id: service.ServicioID,
-      name: service.NombreServicio,
-      price: parseFloat(String(service.Precio)) || 0
-    }
-  }
-
-  public addConsultaServiceLedgerItem = async (params: {
-    invoiceNumber: string
-    patientId: string
-    patientName?: string
-    encounterId?: string
-    occurredAt?: string
-    service: { id: string; name: string; price: number }
-  }): Promise<void> => {
-    const { invoiceNumber, patientId, patientName, encounterId, occurredAt, service } = params
-
-    await this.ledgerRepo.update((store) => {
-      const alreadyAdded = store.items.some(
-        (item) => (item.invoiceNumber === invoiceNumber || item.reference?.invoiceNumber === invoiceNumber)
-          && item.description === service.name
-      )
-      if (alreadyAdded) return
-
-      const item: BillingLedgerItem = {
-        id: randomUUID(),
-        patientId,
-        patientName: patientName ?? '',
-        encounterId,
-        invoiceNumber,
-        station: 'consulta',
-        category: 'servicio',
-        description: service.name,
-        quantity: 1,
-        unitPrice: service.price,
-        total: service.price,
-        occurredAt: occurredAt ?? new Date().toISOString(),
-        status: DEFAULT_STATUS,
-        source: 'manual'
-      }
-
-      store.items.unshift(item)
-      store.updatedAt = new Date().toISOString()
-    })
-  }
-
   public voidLedgerItemsByInvoice = async (invoiceNumber: string): Promise<void> => {
     await this.ledgerRepo.update((store) => {
       let touched = false
@@ -1108,6 +1075,7 @@ export class BillingService {
           <h1>Reporte de facturación</h1>
           <div class="meta">
             <div>Rango: ${summary.range.from} - ${summary.range.to}</div>
+            <div>Doctor: ${String(report.doctor?.name ?? 'Todos los doctores').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]!))}</div>
             <div>Pacientes: ${summary.counts.patients}</div>
             <div>Movimientos: ${summary.counts.movements}</div>
           </div>

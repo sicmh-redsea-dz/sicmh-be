@@ -1,4 +1,4 @@
 UPDATE `inventory_locations`
 SET `name` = 'Hospitalización'
 WHERE `code` = 'hospitalization'
-  AND BINARY `name` = BINARY 'Hospitalizaci?n';
+  AND CAST(`name` AS BINARY) = CAST('Hospitalizaci?n' AS BINARY);

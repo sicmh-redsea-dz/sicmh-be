@@ -1,3 +1,5 @@
+import { upgradeSpecialty } from './specialty-template-revisions'
+
 /** Initial source catalog. Codes identify specialties, sections and fields across
  * revisions; do not regenerate them when display names change.
  * The source does not specify types, units or validation rules. */
@@ -829,4 +831,4 @@ export const initialMedicalSpecialties: readonly MedicalSpecialtyDefinition[] = 
       }
     ]
   }
-]
+].map(upgradeSpecialty)

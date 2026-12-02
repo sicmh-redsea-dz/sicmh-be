@@ -11,12 +11,18 @@ export class BillingController {
   }
 
   @asyncHandler()
+  async getReportDoctors(): Promise<any> {
+    return this.billingService.getReportDoctors()
+  }
+
+  @asyncHandler()
   async getReport(req: Request): Promise<any> {
     const filters = {
       from: this.readQueryString(req, 'from'),
       to: this.readQueryString(req, 'to'),
       station: this.readQueryString(req, 'station'),
       status: this.readQueryString(req, 'status'),
+      doctorId: this.readQueryString(req, 'doctorId'),
       patientIds: this.parseIds(req.query.patients ?? req.query.patientIds)
     }
 
@@ -65,6 +71,7 @@ export class BillingController {
       to: this.readQueryString(req, 'to'),
       station: this.readQueryString(req, 'station'),
       status: this.readQueryString(req, 'status'),
+      doctorId: this.readQueryString(req, 'doctorId'),
       patientIds: this.parseIds(req.query.patients ?? req.query.patientIds)
     }
     return this.billingService.generateReportPdf(filters)

@@ -15,7 +15,7 @@ router.get(
 
 router.get(
     '/:id',
-    requirePermissions('inventory.read'),
+    requirePermissions(['inventory.read', 'inventory.main.read']),
     inventoryController.getInventoryById.bind( inventoryController )
 )
 
@@ -28,14 +28,20 @@ router.post(
 
 router.post(
     '/new-item',
-    requirePermissions('inventory.create'),
+    requirePermissions(['inventory.create', 'inventory.main.read']),
     inventoryController.createArticle.bind( inventoryController )
 )
 
 router.patch(
     '/edit-item/:id',
-    requirePermissions('inventory.update'),
+    requirePermissions(['inventory.update', 'inventory.main.read']),
     inventoryController.patchArticle.bind( inventoryController )
+)
+
+router.delete(
+    '/:id',
+    requirePermissions(['inventory.delete', 'inventory.main.read']),
+    inventoryController.deleteArticle.bind(inventoryController)
 )
 
 export { router as invRoutes }

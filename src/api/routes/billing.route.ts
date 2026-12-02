@@ -11,6 +11,8 @@ import {
 const router = Router()
 const billing = new BillingController()
 
+router.get('/report/doctors', requirePermissions('invoice.read'), billing.getReportDoctors.bind(billing))
+
 router.get(
   '/report',
   requirePermissions('invoice.read'),

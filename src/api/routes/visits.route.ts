@@ -86,7 +86,7 @@ router.get(
 )
 router.post(
     '/create',
-    requireVisitOriginPermission('update', 'body'),
+    requireVisitOriginPermission('create', 'body'),
     requirePermissionsIf(consultaWithInventory, 'visits.inventory.manage'),
     validateCreatePatient,
     visitsController.createVisit.bind( visitsController )

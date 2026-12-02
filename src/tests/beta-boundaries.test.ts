@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { getPermissionsForRoles } from '../api/permissions/permissions'
 import { AuthService } from '../application/services/auth.service'
 import { requireInventoryLocationPermissions, requireVisitOriginPermission } from '../api/middlewares/permission.middleware'
 import { TenantContext } from '../infrastructure/database/TenantContext'
@@ -43,13 +44,13 @@ test('password recovery has the same public response for absent/inactive account
 
 test('inventory checks both transfer endpoints after resolving canonical location codes', async () => {
   await withRows([[{ code: 'main' }], [{ code: 'operating_room' }]], async () => {
-    const result = await invoke(requireInventoryLocationPermissions('transfer'), ['inventory.read', 'inventory.transfer'],
+    const result = await invoke(requireInventoryLocationPermissions('transfer'), ['inventory.read', 'inventory.main.read', 'inventory.transfer'],
       { body: { origin: 1, subinv: '550e8400-e29b-41d4-a716-446655440000' } })
     assert.equal(result.status, 403); assert.equal(result.continued, false)
   })
   await withRows([[{ code: 'main' }], [{ code: 'operating_room' }]], async () => {
     assert.equal((await invoke(requireInventoryLocationPermissions('transfer'),
-      ['inventory.read', 'inventory.transfer', 'visits.operating_room.read'], { body: { origin: 'main', subinv: 3 } })).continued, true)
+      ['inventory.read', 'inventory.main.read', 'inventory.transfer', 'inventory.operating_room.read'], { body: { origin: 'main', subinv: 3 } })).continued, true)
   })
   await withRows([[]], async () => {
     assert.equal((await invoke(requireInventoryLocationPermissions('query'), ['inventory.read'], { query: { subinvId: 'unknown' } })).status, 400)
@@ -122,4 +123,52 @@ test('reset tokens cannot authenticate as session tokens and valid sessions stil
   const { generatePasswordResetToken, generateToken, verifyToken } = await import('../utils/jwtUtils')
   assert.throws(() => verifyToken(generatePasswordResetToken('test', 'TEST', 0)))
   assert.equal(verifyToken(generateToken('test', 'TEST', 'tenant', 0)).dbName, 'tenant')
+})
+
+test('inventory location visibility is independent of clinical permissions', async () => {
+  for (const code of ['main', 'outpatient', 'emergency', 'operating_room', 'hospitalization']) {
+    for (const [permissions, allowed] of [
+      [['inventory.read', `visits.${code}.read`], false],
+      [['inventory.read', `inventory.${code}.read`], true],
+      [['inventory.read', 'inventory.main.read'], code === 'main'],
+    ] as Array<[string[], boolean]>) {
+      await withRows([[{ code }]], async () => {
+        const result = await invoke(requireInventoryLocationPermissions('query'), permissions, { query: { subinvId: code } })
+        assert.equal(result.continued, allowed, `${code}: ${permissions.join(',')}`)
+      })
+    }
+  }
+  await withRows([[{ code: 'emergency' }]], async () => {
+    assert.equal((await invoke(requireInventoryLocationPermissions('stock'), ['inventory.emergency.read'], { query: { term: 'emergency' } })).status, 403)
+  })
+})
+
+test('clinic inventory defaults are restricted by role and location', () => {
+  for (const role of ['doctor', 'enfermera', 'asistente', 'recepcionista']) {
+    const permissions = getPermissionsForRoles([role])
+    for (const scope of ['main', 'outpatient', 'emergency', 'operating_room', 'hospitalization']) {
+      assert.equal(permissions.has(`inventory.${scope}.read` as any),
+        ['doctor', 'enfermera'].includes(role) && ['main', 'outpatient'].includes(scope))
+    }
+  }
+})
+
+test('transfer permission and destination access do not grant access to the source', async () => {
+  await withRows([[{ code: 'main' }]], async () => {
+    const result = await invoke(requireInventoryLocationPermissions('transfer'),
+      ['inventory.transfer', 'inventory.operating_room.read'], { body: { origin: 'main', subinv: 'operating_room' } })
+    assert.equal(result.status, 403)
+    assert.equal(result.continued, false)
+  })
+})
+
+
+test('clinical creation is independent of reading and editing in every module', async () => {
+  for (const [origin, scope] of [['visits', 'outpatient'], ['emergency', 'emergency'], ['oroom', 'operating_room'], ['hospitalization', 'hospitalization']]) {
+    for (const action of ['read', 'update', 'create']) {
+      const result = await invoke(requireVisitOriginPermission('create', 'body'), [`visits.${scope}.${action}`], { body: { origin } })
+      assert.equal(result.continued, action === 'create')
+      assert.equal(result.status, action === 'create' ? 200 : 403)
+    }
+  }
 })

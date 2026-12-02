@@ -1,4 +1,4 @@
-import { and, count, desc, eq, isNull, like, or, SQL, sum } from 'drizzle-orm'
+import { and, count, desc, eq, isNull, like, or, sql, SQL, sum } from 'drizzle-orm'
 import { VisitsRepository } from '../../application/ports/visits.repository'
 import { History, ShortHistory } from '../../domain/entities/History'
 import { ShortPatient } from '../../domain/entities/Patient'
@@ -191,6 +191,7 @@ export class MysqlVisitsRepository implements VisitsRepository {
   }
 
   async findPatients(term: string): Promise<ShortPatient[]> {
+    term = term.trim().replace(/\s+/g, ' ')
     const filter = term.trim()
       ? and(
           isNull(patients.deletedAt),
@@ -198,6 +199,7 @@ export class MysqlVisitsRepository implements VisitsRepository {
             like(patients.firstName, `%${term}%`),
             like(patients.lastName, `%${term}%`),
             like(patients.identification, `%${term}%`),
+            like(sql`concat_ws(' ', ${patients.firstName}, ${patients.lastName})`, `%${term.split(' ').join('%')}%`),
           ),
         )
       : isNull(patients.deletedAt)

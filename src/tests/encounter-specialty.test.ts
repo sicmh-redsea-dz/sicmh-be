@@ -52,3 +52,50 @@ test('a specialty with answers cannot be removed or replaced until answers are e
   assert.equal(current(), null)
   await assert.rejects(service.save('visit', 'doctor', { code: 'pediatria' }), /no está activa/)
 })
+
+
+test('pregnancy calculation persists in JSON and upgrades historical gynecology definitions', async () => {
+  const definition = clone(initialMedicalSpecialties.find(item => item.code === 'ginecologia_y_obstetricia')!)
+  let record: EncounterSpecialty | null = { specialtyId: 'gyn', definition, values: { edad_de_menarquia: '12' } }
+  const repository: EncounterSpecialtyRepository = {
+    findByEncounter: async () => record && clone(record), findAvailable: async () => null,
+    save: async (_id, data) => { record = clone(data) }, remove: async () => {},
+  }
+  const service = new EncounterSpecialtyService(repository)
+  const save = (values: Record<string, string | null>) => service.save('visit', 'doctor', { code: definition.code, values })
+  await save({ embarazo_aplicable: 'true', fecha_de_ultima_menstruacion: '2024-02-29', fecha_probable_de_parto: '2000-01-01' })
+  assert.equal(record!.values.fecha_probable_de_parto, '2024-12-05')
+  assert.equal(record!.values.edad_de_menarquia, '12')
+  assert.ok(record!.definition.sections.flatMap(section => section.fields).some(field => field.code === 'embarazo_aplicable'))
+  await save({ fecha_de_ultima_menstruacion: '2026-12-02' })
+  assert.equal(record!.values.fecha_probable_de_parto, '2027-09-08')
+  await assert.rejects(save({ fecha_de_ultima_menstruacion: '2026-02-30' }), { name: 'validation_errors' })
+  await save({ embarazo_aplicable: 'false' })
+  assert.equal(record!.values.fecha_probable_de_parto, undefined)
+  assert.equal(record!.values.fecha_de_ultima_menstruacion, '2026-12-02')
+  await save({ embarazo_aplicable: 'true', fecha_de_ultima_menstruacion: null })
+  assert.equal(record!.values.fecha_probable_de_parto, undefined)
+})
+
+
+test('all seven ultrasound answers survive save and readback on a historical template', async () => {
+  const definition = clone(initialMedicalSpecialties.find(item => item.code === 'ginecologia_y_obstetricia')!)
+  const historical = { ...definition, sections: definition.sections.filter(section => section.code !== 'ultrasonido_obstetrico') }
+  let record: EncounterSpecialty = { specialtyId: 'gyn', definition: historical, values: { edad_de_menarquia: '12 años' } }
+  const repository: EncounterSpecialtyRepository = {
+    findByEncounter: async () => clone(record), findAvailable: async () => null,
+    save: async (_id, data) => { record = clone(data) }, remove: async () => {},
+  }
+  const service = new EncounterSpecialtyService(repository)
+  const values = { arteria_uterina: 'Derecha e izquierda', arteria_umbilical: 'Flujo conservado',
+    arteria_cerebral_media: 'Sin alteraciones', indice_cerebro_placentario: '1.25', longitud_cervical: '35',
+    ubicacion_placentaria: 'Anterior', cantidad_liquido_amniotico: 'Normal' }
+  assert.ok(service.view(record)!.sections.some(section => section.code === 'ultrasonido_obstetrico'))
+  await service.save('visit', 'doctor', { code: definition.code, values })
+  const readback = service.view(await service.find('visit'))!
+  assert.deepEqual(readback.values, { edad_de_menarquia: '12 años', ...values })
+  await service.save('visit', 'doctor', { code: definition.code, values: { longitud_cervical: '0', arteria_uterina: null } })
+  assert.equal(record.values.longitud_cervical, '0')
+  assert.equal(record.values.arteria_uterina, undefined)
+  assert.equal(record.values.arteria_umbilical, values.arteria_umbilical)
+})

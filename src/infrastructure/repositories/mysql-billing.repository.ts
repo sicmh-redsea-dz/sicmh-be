@@ -55,6 +55,7 @@ export class MysqlBillingRepository implements BillingRepository {
         gte(invoices.issuedAt, new Date(filters.from)),
         lt(invoices.issuedAt, endExclusive(filters.to)),
         patientFilter,
+        filters.doctorId ? eq(invoices.staffMemberId, filters.doctorId) : undefined,
       ))
       .orderBy(desc(invoices.issuedAt))
 
@@ -100,6 +101,7 @@ export class MysqlBillingRepository implements BillingRepository {
         gte(invoices.issuedAt, new Date(filters.from)),
         lt(invoices.issuedAt, endExclusive(filters.to)),
         patientFilter,
+        filters.doctorId ? eq(invoices.staffMemberId, filters.doctorId) : undefined,
       ))
       .orderBy(desc(invoices.issuedAt))
 
