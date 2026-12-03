@@ -1,3 +1,4 @@
+import { visitRevision, visitConflict } from './visit-revision'
 import { ExpedienteInput, normalizeExpediente, visitDate } from './visit-input'
 import { VisitsRepository } from '../ports/visits.repository'
 import { HistoryMapper } from '../../domain/mappers/HistoryMapper'
@@ -17,6 +18,7 @@ import { ClinicalProfileService } from './clinical-profile.service'
 import { EncounterSpecialtyService } from './encounter-specialty.service'
 
 interface CreateVisitPayload {
+    expectedRevision?: string
     clinicalProfileReview?: ClinicalProfileReview
     BMI?:                    number
     ageAccordingToWeight?:   number
@@ -190,15 +192,16 @@ export class VisitsService {
             const stock: never[] = [] // Catalogs are loaded separately through location-scoped routes.
             const expediente = await this.expedienteRepo.findByHistoryId(id)
             const expedientePayload = expediente ? { standard: expediente.standard, module: expediente.module } : null
-            return {
-                visit: {
-                    ...HistoryMapper.toHistoryFormResponse( medicalHistory ),
-                    expediente: expedientePayload,
-                    clinicalProfileSnapshot: await new ClinicalProfileService().snapshot(id),
-                    specialty: this.encounterSpecialtyService.view(await this.encounterSpecialtyService.find(id))
-                },
-                stock
+            const visit = {
+                ...HistoryMapper.toHistoryFormResponse(medicalHistory),
+                expediente: expedientePayload,
+                clinicalProfileSnapshot: await new ClinicalProfileService().snapshot(id),
+                specialty: this.encounterSpecialtyService.view(await this.encounterSpecialtyService.find(id))
             }
+            // SQL does not promise an order for encounter inventory rows.
+            visit.usedInventory?.sort((a, b) => a.stockId.localeCompare(b.stockId))
+            return { visit: { ...visit, revision: visitRevision(visit) }, stock }
+
         } catch ( err ) {
             throw err
         }
@@ -438,6 +441,11 @@ export class VisitsService {
         const existingVisit = await this.visitsRepo.findById(id, true)
         if (!existingVisit) {
             throw this.errorHandler('not_found_error', `No visit found with Id: ${id}, to update`);
+        }
+
+        if (body.expectedRevision !== undefined) {
+            const current = await this.findVisitById(id)
+            if (body.expectedRevision !== current.visit.revision) throw visitConflict()
         }
 
         const changingIdentity = (body.doctor !== undefined && body.doctor !== existingVisit.PersonalID)

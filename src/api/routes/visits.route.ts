@@ -8,6 +8,12 @@ import { singleFileUpload } from '../middlewares/upload.middleware';
 
 const router = Router()
 
+// Clinical data must always be read from the server, including after browser reload.
+router.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'private, no-store')
+    next()
+})
+
 const visitsController = new VisitsController()
 const clinicalDocumentsController = new ClinicalDocumentsController()
 

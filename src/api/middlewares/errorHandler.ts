@@ -1,6 +1,7 @@
 import { Response, NextFunction } from "express";
 
 export const errorHandler = (err: any, res: Response, next: NextFunction) => {
+  if (err.name === 'visit_conflict') return res.status(409).json({ message: err.message, code: err.code });
   if (err.name === 'patient_identification_conflict') {
     return res.status(409).json({ message: err.message, code: err.code, field: err.field });
   }
