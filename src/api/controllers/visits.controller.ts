@@ -1,4 +1,4 @@
-import { visitConflict } from '../../application/services/visit-revision'
+import { visitReloadRequired } from '../../application/services/visit-revision'
 import { Request } from 'express';
 import { VisitsService } from '../../application/services/visits.service';
 import { asyncHandler } from '../decorators/asyncHandler';
@@ -41,7 +41,7 @@ export class VisitsController {
     @asyncHandler()
     async editVisit(req:Request) {
         const { body, params } = req
-        if (typeof body.expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedRevision)) throw visitConflict()
+        if (typeof body.expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(body.expectedRevision)) throw visitReloadRequired()
         return this.visitsService.editVisit({ id: params.id, body })
     }
 

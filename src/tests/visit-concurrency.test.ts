@@ -70,7 +70,45 @@ test('the HTTP edit entry point rejects missing revisions before calling the sav
   const response: any = { locals: {}, status: () => response, json: () => {} }
   await controller.editVisit({ body: { notes: 'Old browser' }, params: { id: 'visit' } }, response, (err: any) => { error = err })
   assert.equal(saves, 0)
-  assert.equal(error.code, 'VISIT_CONFLICT')
+  assert.equal(error.code, 'VISIT_RELOAD_REQUIRED')
   await controller.editVisit({ body: { expectedRevision: 'a'.repeat(64) }, params: { id: 'visit' } }, response, (err: any) => { throw err })
   assert.equal(saves, 1)
+})
+
+
+test('specialty template presentation changes do not cause false clinical conflicts', () => {
+  const original = { notes: 'Same notes', specialty: { code: 'ginecologia_y_obstetricia', name: 'Old name',
+    sections: [{ code: 'section', fields: [{ code: 'answer', label: 'Old label' }] }], values: { answer: 'Saved answer' } } }
+  const changedTemplate = { ...original, specialty: { ...original.specialty, name: 'New name',
+    sections: [{ code: 'section', fields: [{ code: 'answer', label: 'New label' }, { code: 'new_optional_field' }] }] } }
+  assert.equal(visitRevision(original), visitRevision(changedTemplate))
+  assert.notEqual(visitRevision(original), visitRevision({ ...changedTemplate,
+    specialty: { ...changedTemplate.specialty, values: { answer: 'Another user edited this' } } }))
+})
+
+
+test('a single editor can save specialty fields repeatedly using the returned revision', async () => {
+  const originalLock = TenantContext.withLock
+  const originalSnapshot = ClinicalProfileService.prototype.snapshot
+  TenantContext.withLock = async (_scope, fn) => fn()
+  ClinicalProfileService.prototype.snapshot = (async () => null) as any
+  try {
+    const record: any = { HistoriaID: 'visit', PacienteID: 'patient', PersonalID: 'doctor', TipoVisita: 'Consulta',
+      Notas: 'Initial', FechaVisita: new Date('2026-12-03'), FechaUltimaVisita: new Date('2026-12-03'), InventarioUsado: [] }
+    let values = { answer: 'Initial answer' }
+    const service = new VisitsService({} as any, {} as any, {} as any, {} as any, {} as any,
+      { findById: async () => ({ ...record }), update: async (_id: string, data: any) => { Object.assign(record, data); return 1 } } as any,
+      { findByHistoryId: async () => null } as any,
+      { find: async () => ({ values }), view: () => ({ code: 'medicina_general', sections: [], values }),
+        save: async (_id: string, _staff: string, input: any) => { values = { ...values, ...input.values } } } as any)
+    let loaded = await service.findVisitById('visit')
+    for (const answer of ['First edit', 'Second edit', 'Third edit']) {
+      loaded = await service.editVisit({ id: 'visit', body: { expectedRevision: loaded.visit.revision,
+        specialty: { code: 'medicina_general', values: { answer } } } })
+      assert.equal(loaded.visit.specialty.values.answer, answer)
+    }
+  } finally {
+    TenantContext.withLock = originalLock
+    ClinicalProfileService.prototype.snapshot = originalSnapshot
+  }
 })
