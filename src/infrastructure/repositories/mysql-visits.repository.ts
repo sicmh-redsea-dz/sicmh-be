@@ -34,9 +34,14 @@ const encounterType = (value: unknown): typeof clinicalEncounters.$inferInsert['
 export class MysqlVisitsRepository implements VisitsRepository {
   async findAll(args: { limit: number; offset: number; term: string; ext: string }): Promise<ShortHistory[]> {
     const filter = this.filter(args.term, args.ext)
+    if (args.ext === 'visits' && !args.term.trim()) {
+      const rows = await this.listQuery().where(filter)
+        .orderBy(desc(clinicalEncounters.occurredAt), desc(clinicalEncounters.id)).limit(20)
+      return rows.map((row) => this.toShortHistory(row, rows.length))
+    }
     const db = TenantContext.getDb()
     const [rows, totals] = await Promise.all([
-      this.listQuery().where(filter).orderBy(desc(clinicalEncounters.occurredAt)).limit(args.limit).offset(args.offset),
+      this.listQuery().where(filter).orderBy(desc(clinicalEncounters.occurredAt), desc(clinicalEncounters.id)).limit(args.limit).offset(args.offset),
       db
         .select({ total: count() })
         .from(clinicalEncounters)
@@ -235,10 +240,10 @@ export class MysqlVisitsRepository implements VisitsRepository {
   private listQuery() {
     return TenantContext.getDb()
       .select({
-        encounter: clinicalEncounters,
-        patient: patients,
-        staff: staffMembers,
-        invoice: invoices,
+        encounter: { id: clinicalEncounters.id, type: clinicalEncounters.type, occurredAt: clinicalEncounters.occurredAt, lastVisitAt: clinicalEncounters.lastVisitAt, diagnosis: clinicalEncounters.diagnosis },
+        patient: { id: patients.id, firstName: patients.firstName, lastName: patients.lastName, identification: patients.identification },
+        staff: { firstName: staffMembers.firstName, lastName: staffMembers.lastName },
+        invoice: { invoiceNumber: invoices.invoiceNumber, status: invoices.status },
       })
       .from(clinicalEncounters)
       .innerJoin(patients, eq(clinicalEncounters.patientId, patients.id))
@@ -274,10 +279,10 @@ export class MysqlVisitsRepository implements VisitsRepository {
 
   private toShortHistory(
     row: {
-      encounter: typeof clinicalEncounters.$inferSelect
-      patient: typeof patients.$inferSelect
-      staff: typeof staffMembers.$inferSelect
-      invoice: typeof invoices.$inferSelect | null
+      encounter: Pick<typeof clinicalEncounters.$inferSelect, 'id' | 'type' | 'occurredAt' | 'lastVisitAt' | 'diagnosis'>
+      patient: Pick<typeof patients.$inferSelect, 'id' | 'firstName' | 'lastName' | 'identification'>
+      staff: Pick<typeof staffMembers.$inferSelect, 'firstName' | 'lastName'>
+      invoice: Pick<typeof invoices.$inferSelect, 'invoiceNumber' | 'status'> | null
     },
     total: number,
   ): ShortHistory {

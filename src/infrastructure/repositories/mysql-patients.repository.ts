@@ -21,20 +21,22 @@ const toPatient = (patient: typeof patients.$inferSelect, totalRegistries = 0): 
 
 export class MysqlPatientsRepository implements PatientsRepository {
   async findAll(args: { limit: number; offset: number; term?: string }): Promise<Patient[]> {
-    const term = args.term?.trim()
+    const term = args.term?.trim().replace(/\s+/g, ' ')
     const filter = term
       ? and(
           isNull(patients.deletedAt),
           or(
-            like(patients.firstName, `%${term}%`),
-            like(patients.lastName, `%${term}%`),
+            and(...term.split(' ').map((part) => or(
+              like(patients.firstName, `%${part}%`),
+              like(patients.lastName, `%${part}%`),
+            ))),
             like(patients.identification, `%${term}%`),
           ),
         )
       : isNull(patients.deletedAt)
     const db = TenantContext.getDb()
     const [rows, totals] = await Promise.all([
-      db.select().from(patients).where(filter).limit(args.limit).offset(args.offset),
+      db.select().from(patients).where(filter).orderBy(patients.firstName, patients.lastName, patients.id).limit(args.limit).offset(args.offset),
       db.select({ total: count() }).from(patients).where(filter),
     ])
     const total = totals[0]?.total ?? 0

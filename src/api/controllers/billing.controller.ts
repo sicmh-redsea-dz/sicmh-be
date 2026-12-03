@@ -43,7 +43,9 @@ export class BillingController {
   @asyncHandler()
   async getInvoiceSnapshot(req: Request): Promise<any> {
     const { invoiceNumber } = req.params
-    return this.billingService.getInvoiceSnapshot(invoiceNumber)
+    const snapshot = await this.billingService.getInvoiceSnapshot(invoiceNumber)
+    const company = await ServiceContainer.getSettingsService().getCompany((req as any).user.codigoEmpresa)
+    return { ...snapshot, issuer: { name: company.name } }
   }
 
   @asyncHandler()
