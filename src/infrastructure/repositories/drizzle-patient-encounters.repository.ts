@@ -1,4 +1,5 @@
-import { and, desc, eq, isNull, notInArray } from 'drizzle-orm'
+import { captureRows, changedRows } from './store-changes'
+import { and, desc, eq, isNull, inArray, notInArray } from 'drizzle-orm'
 import { PatientEncountersRepository } from '../../application/ports/patient-encounters.repository'
 import { PatientEncountersStore } from '../../domain/entities/Billing'
 import { TenantContext } from '../database/TenantContext'
@@ -45,11 +46,22 @@ export class DrizzlePatientEncountersRepository implements PatientEncountersRepo
   }
 
   async save(store: PatientEncountersStore): Promise<void> {
-    const db = TenantContext.getDb()
-    await db.transaction(async (tx) => {
-      await tx.update(careEpisodes).set({ deletedAt: new Date(), updatedAt: new Date() })
-        .where(and(isNull(careEpisodes.deletedAt), store.encounters.length ? notInArray(careEpisodes.id, store.encounters.map(item => item.id)) : undefined))
-      for (const encounter of store.encounters) {
+    return this.persist(store)
+  }
+
+  private async persist(store: PatientEncountersStore, before?: ReadonlyMap<string, string>): Promise<void> {
+    const delta = before ? changedRows(before, store.encounters) : null
+    const writes = delta?.changed ?? store.encounters
+    if (delta && !writes.length && !delta.removed.length) return
+    await TenantContext.transaction(async () => {
+      const tx = TenantContext.getDb()
+      if (!delta || delta.removed.length) {
+        await tx.update(careEpisodes).set({ deletedAt: new Date(), updatedAt: new Date() })
+          .where(and(isNull(careEpisodes.deletedAt), delta
+            ? inArray(careEpisodes.id, delta.removed)
+            : store.encounters.length ? notInArray(careEpisodes.id, store.encounters.map(item => item.id)) : undefined))
+      }
+      for (const encounter of writes) {
         const values = {
           id: encounter.id,
           patientId: encounter.patientId,
@@ -62,7 +74,8 @@ export class DrizzlePatientEncountersRepository implements PatientEncountersRepo
           updatedAt: encounter.updatedAt ? new Date(encounter.updatedAt) : new Date(),
         }
         await tx.insert(careEpisodes).values(values).onDuplicateKeyUpdate({ set: values })
-        if (encounter.invoiceId) {
+        const previousInvoiceId = before?.has(encounter.id) ? JSON.parse(before.get(encounter.id)!).invoiceId : undefined
+        if (encounter.invoiceId && (!before || previousInvoiceId !== encounter.invoiceId)) {
           await tx.update(invoices).set({ careEpisodeId: encounter.id, updatedAt: new Date() })
             .where(eq(invoices.id, encounter.invoiceId))
         }
@@ -73,8 +86,9 @@ export class DrizzlePatientEncountersRepository implements PatientEncountersRepo
   async update<T>(mutator: (store: PatientEncountersStore) => T | Promise<T>): Promise<T> {
     return TenantContext.withLock('clinical_workflows', async () => {
       const store = await this.load()
+      const before = captureRows(store.encounters)
       const result = await mutator(store)
-      await this.save(store)
+      await this.persist(store, before)
       return result
     })
   }

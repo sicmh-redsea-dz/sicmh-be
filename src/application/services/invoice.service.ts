@@ -1,3 +1,4 @@
+import { invoiceTotals } from '../../domain/invoice-totals'
 import { TenantContext } from '../../infrastructure/database/TenantContext'
 import { generateShortenedUuid } from '../../helper/uuidGen'
 import { InvoiceRepository } from '../ports/invoice.repository'
@@ -22,6 +23,21 @@ export class InvoiceService {
         this.billingService = billingService
     }
 
+    private validatedDiscount(payload: Record<string, any>, current: Record<string, any> = {}) {
+        const type = payload.discountType ?? current.discountType ?? 'percentage'
+        const elderly = Number(payload.elderlyDiscount ?? current.DescuentoElderly ?? 0)
+        const value = type === 'amount' ? Number(payload.discountAmount ?? current.fixedDiscountAmount ?? 0)
+            : Number(payload.discount ?? current.DescuentoPromocional ?? 0)
+        if (!['percentage', 'amount'].includes(type) || !Number.isFinite(elderly) || elderly < 0 || elderly > 100
+            || !Number.isFinite(value) || value < 0 || (type === 'percentage' && value > 100)
+            || (type === 'percentage' && Math.abs(value * 100 - Math.round(value * 100)) > 0.0001)
+            || (type === 'amount' && (value > 9999999999.99 || Math.abs(value * 100 - Math.round(value * 100)) > 0.0001))) {
+            throw Object.assign(new Error('Descuento invalido.'), { name: 'validation_errors',
+                errors: [{ msg: 'Usa un porcentaje entre 0 y 100 o un monto no negativo con hasta dos decimales.' }] })
+        }
+        return { type: type as 'percentage' | 'amount', elderly, value }
+    }
+
     getInvoices = async (args: Delimiters): Promise<any> => {
         try {
             const invoiceResp = await this.invoiceRepo.findAll(args)
@@ -40,6 +56,7 @@ export class InvoiceService {
         if (createInvoicePayload.origin && createInvoicePayload.lineItems !== undefined) {
             return this.createInvoiceWithCharges(createInvoicePayload)
         }
+        this.validatedDiscount(createInvoicePayload)
         const invoiceNum = generateShortenedUuid()
 
         if (createInvoicePayload.origin)
@@ -94,13 +111,9 @@ export class InvoiceService {
                 }
                 charges.push({ description, quantity, unitPrice })
             }
-            const elderly = Number(payload.elderlyDiscount ?? 0)
-            const promo = Number(payload.discount ?? 0)
-            if (![elderly, promo].every(value => Number.isFinite(value) && value >= 0 && value <= 100)) {
-                invalid('Los descuentos deben estar entre 0 y 100.')
-            }
-            const subtotal = charges.reduce((sum, item) => sum + Math.round(item.quantity * item.unitPrice * 100), 0)
-            const amount = Math.round(subtotal * (1 - Math.min(100, elderly + promo) / 100)) / 100
+            const selectedDiscount = this.validatedDiscount(payload)
+            const subtotal = charges.reduce((sum, item) => sum + Math.round(item.quantity * item.unitPrice * 100), 0) / 100
+            const { total: amount } = invoiceTotals(subtotal, selectedDiscount.elderly, selectedDiscount.value, selectedDiscount.type)
             const invoice = await this.createInvoice({ ...payload, origin: false, lineItems: undefined, amount: 0 })
             for (const charge of charges) {
                 await billing.createManualCharge({ ...charge, patientId: payload.patient, invoiceNumber: invoice.invoiceNumber,
@@ -135,6 +148,30 @@ export class InvoiceService {
         }
     }
 
+    savePendingDiscounts = async (id: string, payload: Record<string, any>) => {
+        return TenantContext.withLock('clinical_workflows', async () => {
+            const invoice = await this.invoiceRepo.findByInvoiceNumberForUpdate(id)
+            if (!invoice) throw Object.assign(new Error('Factura no encontrada.'), { name: 'not_found_error' })
+            const invalid = (message: string): never => { throw Object.assign(new Error(message), {
+                name: 'validation_errors', errors: [{ msg: message }],
+            }) }
+            if (String(invoice.Estado).toLowerCase() !== 'pendiente') invalid('Solo se puede modificar el descuento de una factura pendiente.')
+            if (!this.billingService) throw new Error('Billing service unavailable')
+            const selected = this.validatedDiscount(payload, invoice)
+            const snapshot = await this.billingService.getInvoiceSnapshot(id)
+            if (!snapshot.charges.length && Number(invoice.Monto) > 0) invalid('Registra el detalle de cargos antes de modificar el descuento.')
+            const totals = invoiceTotals(snapshot.summary.subtotal, selected.elderly, selected.value, selected.type)
+            // Deliberately exclude status, payment method, patient and doctor: this is not checkout.
+            const fields = this.removeUndefined(InvoiceMapper.toDbForm({
+                discountType: selected.type, discountAmount: selected.type === 'amount' ? selected.value : 0,
+                discount: selected.type === 'percentage' ? selected.value : 0,
+                elderlyDiscount: selected.elderly, amount: totals.total,
+            }))
+            await this.invoiceRepo.updateByInvoiceNumber(id, fields)
+            return { invoiceNumber: id, amount: totals.total, subtotal: totals.subtotal, discountAmount: totals.discountAmount }
+        })
+    }
+
     updateInvById = async (id: string, updInvoicePayload: Record<string, any>): Promise<any> => {
         return TenantContext.withLock('clinical_workflows', async () => {
             const currentInvoice = await this.invoiceRepo.findByInvoiceNumberForUpdate(id)
@@ -157,8 +194,29 @@ export class InvoiceService {
                 throw error
             }
 
+            const selectedDiscount = this.validatedDiscount(updInvoicePayload, currentInvoice)
+            let calculatedAmount: number | undefined
+            if (this.billingService && typeof this.billingService.getInvoiceSnapshot === 'function') {
+                const snapshot = await this.billingService.getInvoiceSnapshot(id)
+                if (selectedDiscount.type === 'amount' && !snapshot.charges.length && Number(currentInvoice.Monto) > 0) {
+                    throw Object.assign(new Error('La factura no tiene detalle de cargos.'), { name: 'validation_errors',
+                        errors: [{ msg: 'Registra el detalle de cargos antes de aplicar un descuento fijo a esta factura.' }] })
+                }
+                if (snapshot.charges.length || selectedDiscount.type === 'amount') {
+                    calculatedAmount = invoiceTotals(snapshot.summary.subtotal, selectedDiscount.elderly,
+                        selectedDiscount.value, selectedDiscount.type).total
+                }
+            }
+            if (selectedDiscount.type === 'amount' && calculatedAmount === undefined) {
+                throw Object.assign(new Error('No se pudo calcular el descuento fijo.'), { name: 'validation_errors',
+                    errors: [{ msg: 'No se pudo obtener el subtotal de cargos para calcular el descuento fijo.' }] })
+            }
             const mappedFields = InvoiceMapper.toDbForm({
                 ...updInvoicePayload,
+                discountType: selectedDiscount.type,
+                discountAmount: selectedDiscount.type === 'amount' ? selectedDiscount.value : 0,
+                discount: selectedDiscount.type === 'percentage' ? selectedDiscount.value : 0,
+                ...(calculatedAmount === undefined ? {} : { amount: calculatedAmount }),
                 invoiceNum: id,
                 state: 'Pagado'
             })

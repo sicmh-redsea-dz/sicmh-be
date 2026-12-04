@@ -45,6 +45,11 @@ export class InvoiceController {
     }
 
     @asyncHandler()
+    async savePendingDiscounts(req: Request): Promise<any> {
+        return this.invoiceService.savePendingDiscounts(req.params.id, req.body)
+    }
+
+    @asyncHandler()
     async annulOne( req: Request ): Promise<any> {
         const { id } = req.params
         return this.invoiceService.annulInvoiceById( id )

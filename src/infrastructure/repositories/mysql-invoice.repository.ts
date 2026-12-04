@@ -1,5 +1,6 @@
 import {
   and,
+  getTableColumns,
   count,
   desc,
   eq,
@@ -52,6 +53,8 @@ const legacyInvoice = (row: {
   DescuentoElderly: Number(row.invoice.elderlyDiscountPercent),
   CodigoPromocional: row.invoice.promotionCode,
   DescuentoPromocional: Number(row.invoice.promotionalDiscountPercent),
+  discountType: row.invoice.promotionalDiscountType,
+  fixedDiscountAmount: Number(row.invoice.promotionalDiscountAmount),
   RTN: row.invoice.taxRegistrationNumber,
   CAI: row.invoice.cai,
   TipoVisita: row.encounterType ? legacyVisitType(row.encounterType) : null,
@@ -64,7 +67,7 @@ export class MysqlInvoiceRepository implements InvoiceRepository {
     const filter = this.invoiceFilter(args.term)
     const db = TenantContext.getDb()
     const [rows, totals] = await Promise.all([
-      this.baseQuery()
+      (await this.baseQuery())()
         .where(filter)
         .orderBy(desc(invoices.issuedAt))
         .limit(args.limit)
@@ -79,12 +82,12 @@ export class MysqlInvoiceRepository implements InvoiceRepository {
   }
 
   async findByInvoiceNumberForUpdate(invoiceNumber: string): Promise<Record<string, unknown> | null> {
-    const [row] = await this.baseQuery().where(and(eq(invoices.invoiceNumber, invoiceNumber), isNull(invoices.deletedAt))).limit(1).for('update')
+    const [row] = await (await this.baseQuery())().where(and(eq(invoices.invoiceNumber, invoiceNumber), isNull(invoices.deletedAt))).limit(1).for('update')
     return row ? legacyInvoice(row) : null
   }
 
   async findByInvoiceNumber(invoiceNumber: string): Promise<Record<string, unknown> | null> {
-    const [row] = await this.baseQuery()
+    const [row] = await (await this.baseQuery())()
       .where(and(eq(invoices.invoiceNumber, invoiceNumber), isNull(invoices.deletedAt)))
       .limit(1)
     return row ? legacyInvoice(row) : null
@@ -93,7 +96,7 @@ export class MysqlInvoiceRepository implements InvoiceRepository {
   async findLatestPendingByPatientAndDate(patientId: string, occurredAt: string): Promise<Record<string, unknown> | null> {
     const end = new Date(occurredAt)
     end.setDate(end.getDate() + 1)
-    const [row] = await this.baseQuery()
+    const [row] = await (await this.baseQuery())()
       .where(and(
         eq(invoices.patientId, patientId),
         eq(invoices.status, 'Pendiente'),
@@ -112,6 +115,8 @@ export class MysqlInvoiceRepository implements InvoiceRepository {
   }
 
   async create(data: Record<string, unknown>): Promise<string> {
+    const supported = await this.hasFixedDiscountColumns()
+    this.requireFixedDiscountSchema(supported, data)
     return TenantContext.getDb().transaction(async (tx) => {
       const [sequence] = await tx.select().from(invoiceNumberSequences)
         .where(and(eq(invoiceNumberSequences.activeKey, 'sar'), isNull(invoiceNumberSequences.deletedAt))).for('update')
@@ -135,6 +140,8 @@ export class MysqlInvoiceRepository implements InvoiceRepository {
           elderlyDiscountPercent: this.money(data.DescuentoElderly),
           promotionCode: this.optionalString(data.CodigoPromocional),
           promotionalDiscountPercent: this.money(data.DescuentoPromocional),
+          ...(supported ? { promotionalDiscountType: data.discountType === 'amount' ? 'amount' as const : 'percentage' as const,
+            promotionalDiscountAmount: this.money(data.fixedDiscountAmount) } : {}),
           taxRegistrationNumber: this.optionalString(data.RTN),
           cai: sequence?.cai ?? this.optionalString(data.CAI),
         })
@@ -144,6 +151,8 @@ export class MysqlInvoiceRepository implements InvoiceRepository {
   }
 
   async updateByInvoiceNumber(invoiceNumber: string, data: Record<string, unknown>): Promise<void> {
+    const supported = await this.hasFixedDiscountColumns()
+    this.requireFixedDiscountSchema(supported, data)
     const set: Partial<typeof invoices.$inferInsert> = {}
     if ('PacienteID' in data) set.patientId = this.requiredPatient(data.PacienteID)
     if ('PersonalID' in data) set.staffMemberId = this.optionalString(data.PersonalID)
@@ -155,6 +164,8 @@ export class MysqlInvoiceRepository implements InvoiceRepository {
     if ('DescuentoElderly' in data) set.elderlyDiscountPercent = this.money(data.DescuentoElderly)
     if ('CodigoPromocional' in data) set.promotionCode = this.optionalString(data.CodigoPromocional)
     if ('DescuentoPromocional' in data) set.promotionalDiscountPercent = this.money(data.DescuentoPromocional)
+    if (supported && 'discountType' in data) set.promotionalDiscountType = data.discountType === 'amount' ? 'amount' : 'percentage'
+    if (supported && 'fixedDiscountAmount' in data) set.promotionalDiscountAmount = this.money(data.fixedDiscountAmount)
     if ('RTN' in data) set.taxRegistrationNumber = this.optionalString(data.RTN)
     // CAI is captured when the fiscal number is allocated and cannot be edited.
     await TenantContext.getDb()
@@ -281,17 +292,38 @@ export class MysqlInvoiceRepository implements InvoiceRepository {
   }
 
   async findById(facturaId: string, lockForUpdate = false): Promise<Record<string, unknown> | null> {
-    const query = this.baseQuery()
+    const query = (await this.baseQuery())()
       .where(and(eq(invoices.id, facturaId), isNull(invoices.deletedAt)))
       .limit(1)
     const [row] = await (lockForUpdate ? query.for('update') : query)
     return row ? legacyInvoice(row) : null
   }
 
-  private baseQuery() {
-    return TenantContext.getDb()
+  private async hasFixedDiscountColumns(): Promise<boolean> {
+    // Do not cache across tenants or keep a missing-column result after migration.
+    const [rows] = await TenantContext.getDb().execute(sql`
+      SELECT COUNT(*) AS total FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'invoices'
+        AND COLUMN_NAME IN ('promotional_discount_type', 'promotional_discount_amount')`)
+    return Number((rows as any)[0]?.total) === 2
+  }
+
+  private requireFixedDiscountSchema(supported: boolean, data: Record<string, unknown>) {
+    if (!supported && data.discountType === 'amount') {
+      throw Object.assign(new Error('Falta la migracion de descuentos fijos.'), {
+        name: 'validation_errors', errors: [{ msg: 'El descuento fijo requiere aplicar la migracion 0008 en la base de datos de esta empresa. Los descuentos porcentuales siguen disponibles.' }],
+      })
+    }
+  }
+
+  private async baseQuery() {
+    const supported = await this.hasFixedDiscountColumns()
+    return () => TenantContext.getDb()
       .select({
-        invoice: invoices,
+        invoice: { ...getTableColumns(invoices),
+          promotionalDiscountType: supported ? invoices.promotionalDiscountType : sql<'percentage'>`'percentage'`,
+          promotionalDiscountAmount: supported ? invoices.promotionalDiscountAmount : sql<string>`'0.00'`,
+        },
         patient: patients,
         staff: staffMembers,
         encounterType: clinicalEncounters.type,

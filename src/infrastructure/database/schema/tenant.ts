@@ -502,6 +502,8 @@ export const invoices = mysqlTable(
     status: mysqlEnum('status', ['Pendiente', 'Pagado', 'Anulado']).notNull().default('Pendiente'),
     elderlyDiscountPercent: decimal('elderly_discount_percent', { precision: 5, scale: 2 }).notNull().default('0.00'),
     promotionCode: varchar('promotion_code', { length: 50 }),
+    promotionalDiscountType: mysqlEnum('promotional_discount_type', ['percentage', 'amount']).notNull().default('percentage'),
+    promotionalDiscountAmount: decimal('promotional_discount_amount', { precision: 12, scale: 2 }).notNull().default('0.00'),
     promotionalDiscountPercent: decimal('promotional_discount_percent', { precision: 5, scale: 2 }).notNull().default('0.00'),
     taxRegistrationNumber: varchar('tax_registration_number', { length: 50 }),
     cai: varchar('cai', { length: 100 }),

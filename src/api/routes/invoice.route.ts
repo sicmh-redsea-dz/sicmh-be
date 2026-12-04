@@ -36,6 +36,12 @@ router.patch(
     inv.updateOne.bind( inv )
 )
 router.patch(
+    '/:id/discounts',
+    requirePermissions('invoice.update'),
+    validateInvoiceNumberParam,
+    inv.savePendingDiscounts.bind(inv)
+)
+router.patch(
     '/:id/annul',
     requirePermissions('invoice.delete'),
     validateInvoiceNumberParam,

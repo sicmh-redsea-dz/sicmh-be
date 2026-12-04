@@ -1,4 +1,5 @@
-import { and, desc, eq, isNull, notInArray } from 'drizzle-orm'
+import { captureRows, changedRows } from './store-changes'
+import { and, desc, eq, isNull, inArray, notInArray } from 'drizzle-orm'
 import { PatientMovementsRepository } from '../../application/ports/patient-movements.repository'
 import { PatientMovementsStore } from '../../domain/entities/Billing'
 import { TenantContext } from '../database/TenantContext'
@@ -46,11 +47,22 @@ export class DrizzlePatientMovementsRepository implements PatientMovementsReposi
   }
 
   async save(store: PatientMovementsStore): Promise<void> {
-    const db = TenantContext.getDb()
-    await db.transaction(async (tx) => {
-      await tx.update(patientMovements).set({ deletedAt: new Date(), updatedAt: new Date() })
-        .where(and(isNull(patientMovements.deletedAt), store.events.length ? notInArray(patientMovements.id, store.events.map(item => item.id)) : undefined))
-      for (const event of store.events) {
+    return this.persist(store)
+  }
+
+  private async persist(store: PatientMovementsStore, before?: ReadonlyMap<string, string>): Promise<void> {
+    const delta = before ? changedRows(before, store.events) : null
+    const writes = delta?.changed ?? store.events
+    if (delta && !writes.length && !delta.removed.length) return
+    await TenantContext.transaction(async () => {
+      const tx = TenantContext.getDb()
+      if (!delta || delta.removed.length) {
+        await tx.update(patientMovements).set({ deletedAt: new Date(), updatedAt: new Date() })
+          .where(and(isNull(patientMovements.deletedAt), delta
+            ? inArray(patientMovements.id, delta.removed)
+            : store.events.length ? notInArray(patientMovements.id, store.events.map(item => item.id)) : undefined))
+      }
+      for (const event of writes) {
         const values = {
           id: event.id,
           patientId: event.patientId,
@@ -76,8 +88,9 @@ export class DrizzlePatientMovementsRepository implements PatientMovementsReposi
   async update<T>(mutator: (store: PatientMovementsStore) => T | Promise<T>): Promise<T> {
     return TenantContext.withLock('clinical_workflows', async () => {
       const store = await this.load()
+      const before = captureRows(store.events)
       const result = await mutator(store)
-      await this.save(store)
+      await this.persist(store, before)
       return result
     })
   }

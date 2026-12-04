@@ -1,4 +1,5 @@
-import { and, desc, eq, isNull, notInArray } from 'drizzle-orm'
+import { captureRows, changedRows } from './store-changes'
+import { and, desc, eq, isNull, inArray, notInArray } from 'drizzle-orm'
 import { BillingLedgerRepository } from '../../application/ports/billing-ledger.repository'
 import { BillingItemCategory, BillingLedgerStore } from '../../domain/entities/Billing'
 import { TenantContext } from '../database/TenantContext'
@@ -47,13 +48,22 @@ export class DrizzleBillingLedgerRepository implements BillingLedgerRepository {
   }
 
   async save(store: BillingLedgerStore): Promise<void> {
-    const db = TenantContext.getDb()
-    await db.transaction(async (tx) => {
-      await tx.update(billingLedgerEntries)
-        .set({ deletedAt: new Date(), updatedAt: new Date() })
-        .where(and(isNull(billingLedgerEntries.deletedAt), store.items.length ? notInArray(billingLedgerEntries.id, store.items.map(item => item.id)) : undefined))
+    return this.persist(store)
+  }
 
-      for (const item of store.items) {
+  private async persist(store: BillingLedgerStore, before?: ReadonlyMap<string, string>): Promise<void> {
+    const delta = before ? changedRows(before, store.items) : null
+    const writes = delta?.changed ?? store.items
+    if (delta && !writes.length && !delta.removed.length) return
+    await TenantContext.transaction(async () => {
+      const tx = TenantContext.getDb()
+      if (!delta || delta.removed.length) {
+        await tx.update(billingLedgerEntries).set({ deletedAt: new Date(), updatedAt: new Date() })
+          .where(and(isNull(billingLedgerEntries.deletedAt), delta
+            ? inArray(billingLedgerEntries.id, delta.removed)
+            : store.items.length ? notInArray(billingLedgerEntries.id, store.items.map(item => item.id)) : undefined))
+      }
+      for (const item of writes) {
         const invoice = item.invoiceNumber
           ? (await tx.select({ id: invoices.id }).from(invoices)
             .where(and(eq(invoices.invoiceNumber, item.invoiceNumber), isNull(invoices.deletedAt))).limit(1))[0]
@@ -85,8 +95,9 @@ export class DrizzleBillingLedgerRepository implements BillingLedgerRepository {
   async update<T>(mutator: (store: BillingLedgerStore) => T | Promise<T>): Promise<T> {
     return TenantContext.withLock('clinical_workflows', async () => {
       const store = await this.load()
+      const before = captureRows(store.items)
       const result = await mutator(store)
-      await this.save(store)
+      await this.persist(store, before)
       return result
     })
   }

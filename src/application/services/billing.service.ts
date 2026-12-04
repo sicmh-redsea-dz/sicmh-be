@@ -1,3 +1,4 @@
+import { invoiceTotals } from '../../domain/invoice-totals'
 import { billingReportDetails, reportInvoiceNumber } from './billing-report-details'
 import { TenantContext } from '../../infrastructure/database/TenantContext'
 import { randomUUID } from 'crypto'
@@ -910,12 +911,12 @@ export class BillingService {
     const charges = [...stockCharges, ...manualItems]
       .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
 
-    const subtotal = charges.reduce((acc, item) => acc + (Number(item.total) || 0), 0)
+    const subtotal = charges.reduce((acc, item) => acc + Math.round((Number(item.total) || 0) * 100), 0) / 100
     const elderlyPercent = Number(invoice.DescuentoElderly ?? 0)
     const promoPercent = Number(invoice.DescuentoPromocional ?? 0)
-    const totalPercent = Math.min(100, Math.max(0, elderlyPercent + promoPercent))
-    const discountAmount = subtotal * (totalPercent / 100)
-    const total = Math.max(0, subtotal - discountAmount)
+    const discountType = invoice.discountType === 'amount' ? 'amount' : 'percentage'
+    const fixedDiscountAmount = Number(invoice.fixedDiscountAmount ?? 0)
+    const { discountAmount, total } = invoiceTotals(subtotal, elderlyPercent, discountType === 'amount' ? fixedDiscountAmount : promoPercent, discountType)
 
     return {
       invoice: {
@@ -931,6 +932,8 @@ export class BillingService {
         discounts: {
           elderlyPercent,
           promoPercent,
+          discountType,
+          fixedDiscountAmount,
           promoCode: invoice.CodigoPromocional ?? ''
         }
       },
